@@ -59,7 +59,7 @@ def _make_layout(**overrides) -> LayoutModel:
                 LayoutElement(kind="field", content="Show", field_type=None),
             ]),
         ],
-        recording_body=[
+        video_body=[
             LayoutLine(elements=[
                 LayoutElement(kind="field", content="Duration", field_type=None),
             ]),

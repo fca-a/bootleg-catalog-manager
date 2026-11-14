@@ -180,7 +180,10 @@ TECHNICAL_FIELDS: dict[str, TechnicalFieldSpec] = {
     ),
     "Audio Channels": TechnicalFieldSpec(
         name="Audio Channels", display_name="Audio Channels",
-        resolver=lambda r: str(r.audio_channels) if r.audio_channels is not None else None,
+        # A channel count of 0 is impossible — ffmpeg reports it for a
+        # broken/silent stream — so treat 0 like "unknown" and render
+        # nothing rather than a stray bare "0".
+        resolver=lambda r: str(r.audio_channels) if r.audio_channels else None,
     ),
     "Sample Rate": TechnicalFieldSpec(
         name="Sample Rate", display_name="Sample Rate",
@@ -225,6 +228,10 @@ ARCHIVAL_FIELDS: dict[str, ArchivalFieldSpec] = {
     "Show": ArchivalFieldSpec(
         name="Show", display_name="Show",
         resolver=lambda r: r.show,
+    ),
+    "Cast": ArchivalFieldSpec(
+        name="Cast", display_name="Cast",
+        resolver=lambda r: r.cast,
     ),
     "Generation": ArchivalFieldSpec(
         name="Generation", display_name="Generation",

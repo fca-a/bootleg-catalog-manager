@@ -237,8 +237,12 @@ def _render_line(
     When any element carries bold/italic, the line is drawn as
     rich text with ``<b>``/``<i>`` per element, so ``**bold** plain``
     bolds only the marked run.  Per-element foreground (``color``) and
-    highlight (``highlight_color``) are drawn as spans.  Lines with
-    no style at all keep the exact plain-text path.
+    highlight (``highlight_color``) are drawn as spans that open and
+    close around THAT element only.  Whenever any element is styled,
+    the label-level font/stylesheet never carries colour or emphasis —
+    the spans own it — so an unmarked run cannot inherit the styled
+    run's colour.  Lines with no style at all keep the exact
+    plain-text path.
     """
     text = "".join(elem.text for elem in line.elements)
 
@@ -256,10 +260,13 @@ def _render_line(
             or _valid_hex(getattr(e.style, "highlight_color", None))
         )
     ]
-    if styled and last_style is not None and font is None:
+    if styled and last_style is not None:
         # The tags/spans carry the emphasis and colour; the base font
         # and the label-level stylesheet must not also carry them, or
-        # the unmarked runs would inherit them.
+        # the unmarked runs would inherit them — the whole line would
+        # bleed the last styled element's colour.  This holds whether
+        # the font was passed in (the flow path always passes one) or
+        # is derived from the dominant style below.
         last_style = ElementStyle(
             font_size=last_style.font_size,
             bold=False,
@@ -433,12 +440,11 @@ class PreviewWidget(QWidget):
         self._screenshot_config = ScreenshotConfig()
         self._active_recording: ExportRecording | None = None
         # Optional background fills (None = no fill), re-read from the
-        # document's page config on every rebuild: the page frame, the
-        # header/footer bands, the body content area.
+        # document's page config on every rebuild: the page frame and
+        # the header/footer bands.
         self._page_background: str | None = None
         self._header_background: str | None = None
         self._footer_background: str | None = None
-        self._body_background: str | None = None
         # Slot id -> source image path chosen but not yet copied to the
         # library by LayoutManager.save().
         self._pending_logos: dict[str, Path] = {}
@@ -648,7 +654,6 @@ class PreviewWidget(QWidget):
         self._page_background = _valid_hex(bg_config.page_background_color)
         self._header_background = _valid_hex(bg_config.header_background_color)
         self._footer_background = _valid_hex(bg_config.footer_background_color)
-        self._body_background = _valid_hex(bg_config.body_background_color)
 
         self._page = self._new_page()
         self._pages.append(self._page)
@@ -956,25 +961,6 @@ class PreviewWidget(QWidget):
         if self._footer_row is not None:
             self._add_chrome_band(
                 page, "previewFooter", self._footer_row, at_top=False
-            )
-
-        # Body area: an absolutely-positioned band spanning the content
-        # column.  Created here, BEFORE any content label is added to
-        # the page's layout, so the later labels stack on top of it.
-        if self._body_background is not None:
-            body_band = QWidget(page)
-            body_band.setObjectName("previewBodyBand")
-            body_band.setAttribute(
-                Qt.WidgetAttribute.WA_TransparentForMouseEvents
-            )
-            body_band.setGeometry(
-                self._margin_left_px,
-                self._margin_top_px,
-                self._content_w,
-                self._content_h,
-            )
-            body_band.setStyleSheet(
-                f"background-color: {self._body_background};"
             )
         return page
 

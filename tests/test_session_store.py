@@ -67,7 +67,7 @@ def _layout(name: str = "Lista Teste") -> LayoutModel:
                 ),
             ]),
         ],
-        recording_body=[
+        video_body=[
             LayoutLine(elements=[
                 LayoutElement(
                     kind="field",
@@ -1172,6 +1172,42 @@ def test_trade_status_round_trips_and_defaults_none(tmp_path: Path) -> None:
     old_path = _write_manifest_zip(tmp_path / "v4-no-trade.bootleg", old_manifest)
     old_loaded = load_session(old_path)
     assert old_loaded.recordings[0].trade_status is None
+
+
+def test_cast_round_trips_and_defaults_none(tmp_path: Path) -> None:
+    """Cast survives save/load; manifests written before the field
+    existed load as None (asdict round-trip, format version stays 4)."""
+    credited = ExportRecording(source_path=_SOURCE_PATH, cast="Flea")
+    uncredited = ExportRecording(source_path="D:/media/encore.mkv")
+    data = SessionData(
+        display_name="Cast",
+        layout=_layout(),
+        recordings=[credited, uncredited],
+    )
+
+    path = save_session(data, tmp_path / "cast.bootleg")
+    with zipfile.ZipFile(path, "r") as zf:
+        manifest = json.loads(zf.read(MANIFEST_NAME))
+    assert manifest["recordings"][0]["cast"] == "Flea"
+    assert manifest["recordings"][1]["cast"] is None
+
+    loaded = load_session(path)
+    assert loaded.recordings[0].cast == "Flea"
+    assert loaded.recordings[1].cast is None
+
+    # A v4 manifest without the key loads as None via the dataclass default.
+    old_manifest = {
+        "format_version": 4,
+        "display_name": "Old",
+        "created_at": _CREATED_AT,
+        "modified_at": _CREATED_AT,
+        "layout": _layout().to_dict(),
+        "recordings": [_v3_recording_blob()],
+        "screenshots": [],
+    }
+    old_path = _write_manifest_zip(tmp_path / "v4-no-cast.bootleg", old_manifest)
+    old_loaded = load_session(old_path)
+    assert old_loaded.recordings[0].cast is None
 
 
 # ---------------------------------------------------------------------------

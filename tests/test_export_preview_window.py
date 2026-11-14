@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import json
 import os
 import zipfile
 from dataclasses import replace
@@ -11,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from bootleg_catalog import __version__
 from bootleg_catalog.core.export_session_service import (
     ExportSessionService,
     ExportSessionServiceError,
@@ -131,7 +133,7 @@ def _make_layout(name: str = "Test Layout") -> LayoutModel:
                 LayoutElement(kind="field", content="Show", field_type=None),
             ]),
         ],
-        recording_body=[
+        video_body=[
             LayoutLine(elements=[
                 LayoutElement(kind="field", content="Duration", field_type=None),
             ]),
@@ -187,7 +189,7 @@ def _screenshot_doc(
 
     layout = _make_layout()
     body = parse_layout_lines(f"[Screenshot:{n}]")
-    layout.recording_body = body
+    layout.video_body = body
     layout.screenshot_config = ScreenshotConfig(**config_overrides)
 
     rec = _make_recording(screenshot_paths=screenshot_paths)
@@ -651,6 +653,36 @@ class TestColouredElements:
         assert "style=" not in label.text()
         assert "span" not in label.text()
 
+    def test_mixed_colour_line_keeps_plain_run_outside_the_span(
+        self, qt_app,
+    ) -> None:
+        """[color=#FF0000]red[/color] normal: only "red" is in the span.
+
+        The preview flow always passes a font; that used to skip the
+        emphasis/colour neutralization and let the last styled
+        element's colour bleed across the whole label through its
+        stylesheet.
+        """
+        from PySide6.QtGui import QFont
+
+        holder = QWidget()
+        QVBoxLayout(holder)
+        label = _render_line(
+            holder,
+            ResolvedLine(elements=[
+                ResolvedElement(text="red", style=ElementStyle(color="#FF0000")),
+                ResolvedElement(text=" normal"),
+            ]),
+            font=QFont(),
+        )
+
+        html = label.text()
+        assert '<span style="color:#FF0000;">red</span>' in html
+        # The plain run sits OUTSIDE the span, after its close tag.
+        assert html.endswith(" normal")
+        # No label-level colour remains to bleed into unmarked runs.
+        assert label.styleSheet() == ""
+
 
 class TestHighlightBackgroundHeight:
     """A highlighted run's background wraps its own line, not the page.
@@ -673,7 +705,7 @@ class TestHighlightBackgroundHeight:
 
         layout = _make_layout()
         body = parse_layout_lines(markup)
-        layout.recording_body = body
+        layout.video_body = body
 
         rec = _make_recording()
         resolver = FieldResolver()
@@ -1659,7 +1691,7 @@ class TestExportPreviewWindow:
         new_layout = LayoutModel(
             name="New Layout",
             show_header=[],
-            recording_body=[
+            video_body=[
                 LayoutLine(elements=[
                     LayoutElement(kind="field", content="Duration", field_type=None),
                 ]),
@@ -2153,7 +2185,7 @@ class TestEditLayoutWiring:
         """Accept: session layout replaced, persisted, preview refreshed."""
         service = _make_service()
         win = ExportPreviewWindow(service)
-        new_layout = LayoutModel(name="Redesigned", show_header=[], recording_body=[])
+        new_layout = LayoutModel(name="Redesigned", show_header=[], video_body=[])
         with patch(
             "bootleg_catalog.ui.export_preview_window.LayoutDesignerDialog",
         ) as mock_dialog, patch(
@@ -2170,7 +2202,7 @@ class TestEditLayoutWiring:
         """Save failure: warning shown, in-memory layout still applied."""
         service = _make_service()
         win = ExportPreviewWindow(service)
-        new_layout = LayoutModel(name="Unsaved", show_header=[], recording_body=[])
+        new_layout = LayoutModel(name="Unsaved", show_header=[], video_body=[])
         with patch(
             "bootleg_catalog.ui.export_preview_window.LayoutDesignerDialog",
         ) as mock_dialog, patch(
@@ -2226,7 +2258,7 @@ class TestMenuStructure:
         help_texts = [
             a.text() for a in menus["Help"].actions() if not a.isSeparator()
         ]
-        assert help_texts == ["About"]
+        assert help_texts == ["About", "Generate Debug Report"]
 
 
 class TestSettingsMenu:
@@ -4120,3 +4152,52 @@ class TestMultiSelectRemove:
 
         paths = [rec.source_path for rec in win._selected_recordings()]
         assert paths == ["C:/media/first.mkv", "C:/media/second.mkv"]
+
+
+# ---------------------------------------------------------------------------
+# Help -> Generate Debug Report
+# ---------------------------------------------------------------------------
+
+
+class TestGenerateDebugReport:
+    def test_writes_json_report_and_confirms_path(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        """The handler writes the pure builder's JSON to the chosen path."""
+        service = _make_service()
+        service.session.add_recording(_make_recording())
+        win = ExportPreviewWindow(service)
+        out = tmp_path / "debug-report.json"
+        fake_settings = AppSettings(ffmpeg_path="C:/tools/ffmpeg.exe")
+
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.QFileDialog"
+            ".getSaveFileName",
+            return_value=(str(out), ""),
+        ), patch(
+            "bootleg_catalog.ui.export_preview_window.load_settings",
+            return_value=fake_settings,
+        ) as mock_load, patch(
+            "bootleg_catalog.ui.export_preview_window.app_data_dir",
+            return_value=tmp_path,
+        ) as mock_data_dir, patch(
+            "bootleg_catalog.ui.export_preview_window.QMessageBox.information",
+        ) as mock_info, patch(
+            "bootleg_catalog.ui.export_preview_window.QMessageBox.warning",
+        ) as mock_warn:
+            win._on_generate_debug_report()
+
+        assert out.is_file(), "the report must be written to the chosen path"
+        data = json.loads(out.read_text(encoding="utf-8"))
+        assert data["app_version"] == __version__
+        assert data["settings"] == fake_settings.to_dict()
+        assert data["layout"] == service.layout.to_dict()
+        assert data["recordings"] == [
+            {"source_path": "C:/media/concert.mkv", "is_audio": False},
+        ]
+        assert data["settings_path"] == str(tmp_path / "settings.json")
+        assert data["session_path"] == "unsaved"
+        mock_load.assert_called_once()
+        mock_data_dir.assert_called_once()
+        mock_info.assert_called_once()
+        mock_warn.assert_not_called()

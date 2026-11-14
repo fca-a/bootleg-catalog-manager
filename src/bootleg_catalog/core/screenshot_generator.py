@@ -1,13 +1,19 @@
-"""FFmpeg screenshot generation — one still beside the source video.
+"""FFmpeg screenshot generation — one still per timestamp, in app data.
 
 Pure module: a :class:`ScreenshotPlan` is plain data and the only side
 effect is the explicitly called ``subprocess.run`` per timestamp, which
-callers can patch.  Outputs follow the sidecar naming already
-discovered by
-:func:`bootleg_catalog.core.layout_service.screenshots_for_recording`::
+callers can patch.  Generated stills never land beside the media file;
+they go to the per-user app-data cache, keyed by a hash of the source
+path::
 
-    concert.mkv  ->  concert.screenshot.01.jpg
-                     concert.screenshot.02.jpg
+    concert.mkv  ->  app_data_dir()/screenshots/<sha256[:16]>/01.jpg
+                                     .../02.jpg
+
+Old sidecars already written next to a video
+(``concert.screenshot.01.jpg``) are still discovered read-only by
+:func:`bootleg_catalog.core.layout_service.screenshots_for_recording`,
+so existing sessions keep working; new generation simply stops adding
+to the clutter.
 
 Public API
 ----------
@@ -16,11 +22,14 @@ Public API
 - :func:`random_timestamps`
 - :func:`generate_screenshots`
 - :func:`generate_screenshots_for_recording`
+- :func:`cleanup_orphaned_screenshot_dirs`
 """
 
 from __future__ import annotations
 
+import hashlib
 import random
+import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,6 +38,7 @@ from pathlib import Path
 from bootleg_catalog.core.multi_part import distribute_screenshot_counts
 from bootleg_catalog.models.export_recording import ExportRecording
 from bootleg_catalog.utils.ffmpeg import FFprobeError, probe
+from bootleg_catalog.utils.paths import app_data_dir
 
 # One frame extraction gets this long before it is abandoned; the value
 # mirrors the generous side of utils.ffmpeg's per-probe timeout (a
@@ -47,9 +57,23 @@ class ScreenshotPlan:
     timestamps: tuple[float, ...]
 
 
-def _output_path(video_path: Path, index: int) -> Path:
-    """Sidecar path for the 1-based frame *index* beside *video_path*."""
-    return video_path.with_name(f"{video_path.stem}.screenshot.{index:02d}.jpg")
+def _screenshot_dir(video_path: str | Path) -> Path:
+    """``app_data_dir()/screenshots/<hash16>`` for *video_path*.
+
+    The 16-character name is the head of the SHA-256 of the RESOLVED
+    source path, so the location is stable across runs, and two parts
+    of a multi-part recording (or two videos with the same stem) can
+    never overwrite each other's frames.
+    """
+    digest = hashlib.sha256(
+        str(Path(video_path).resolve()).encode("utf-8"),
+    ).hexdigest()[:16]
+    return app_data_dir() / "screenshots" / digest
+
+
+def _screenshot_name(index: int) -> str:
+    """``01.jpg``, ``02.jpg``, ... (1-based, zero-padded)."""
+    return f"{index:02d}.jpg"
 
 
 def random_timestamps(duration_seconds: float, count: int) -> tuple[float, ...]:
@@ -95,9 +119,12 @@ def generate_screenshots(
 ) -> list[str]:
     """Extract one JPEG per planned timestamp with ffmpeg.
 
-    Outputs land next to *video_path* as ``<stem>.screenshot.NN.jpg``
-    (1-based, zero-padded); the returned absolute paths are in
-    timestamp order.  Exactly one subprocess call per timestamp.
+    Outputs land in the per-user app-data cache —
+    ``app_data_dir()/screenshots/<hash16>/<NN>.jpg`` with *NN* 1-based
+    and zero-padded — never beside the media file; the returned
+    absolute paths are in timestamp order.  Exactly one subprocess call
+    per timestamp, and the destination directory is created if it is
+    missing.
 
     With ``overwrite=False`` (the default) an already-existing output
     raises :class:`ScreenshotError` BEFORE any ffmpeg process runs.
@@ -107,8 +134,15 @@ def generate_screenshots(
     called as ``(completed, total)`` after each successful extraction.
     """
     source = Path(video_path)
+    dest_dir = _screenshot_dir(source)
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ScreenshotError(
+            f"Could not create the screenshot directory {dest_dir}: {exc}"
+        ) from exc
     outputs = [
-        _output_path(source, index)
+        dest_dir / _screenshot_name(index)
         for index in range(1, len(plan.timestamps) + 1)
     ]
 
@@ -182,8 +216,8 @@ def generate_screenshots_for_recording(
 
     Single-part recordings behave exactly as before: *total* random
     timestamps across ``recording.duration``, every frame extracted
-    from ``recording.parts[0]`` (equal to ``source_path``), the
-    sidecars beside that file, and no probing.
+    from ``recording.parts[0]`` (equal to ``source_path``) into that
+    file's app-data screenshot directory, and no probing.
 
     Two-part recordings split *total* with
     :func:`~bootleg_catalog.core.multi_part.distribute_screenshot_counts`
@@ -191,8 +225,9 @@ def generate_screenshots_for_recording(
     the durations are cached for the duration of this call — and plan
     each part's timestamps against that part's OWN duration instead of
     the aggregate, so no frame is placed by the wrong file's runtime.
-    Each part writes its own ``<stem>.screenshot.NN.jpg`` sidecars
-    beside its own file, numbering restarting at 01 per part.
+    Each part writes into its OWN app-data directory (one hash per
+    source path), numbering restarting at 01 per part, so the two parts
+    can never collide.
 
     *progress_cb*, when given, reports one overall ``current`` of
     *total* across both parts.  Raises :class:`ScreenshotError` when a
@@ -239,3 +274,35 @@ def generate_screenshots_for_recording(
         )
         completed += count
     return written
+
+
+def cleanup_orphaned_screenshot_dirs(keep_hashes: set[str]) -> int:
+    """Delete screenshot directories no source path claims any more.
+
+    *keep_hashes* holds the 16-character directory names (see
+    :func:`_screenshot_dir`) for every source still present in the
+    user's sessions; every other direct subdirectory of
+    ``app_data_dir()/screenshots/`` is removed.  Files directly under
+    the root are left alone — only the hash directories are this
+    module's business.  Returns the number of directories deleted.
+
+    Manual for now: nothing calls it automatically; the UI hook (a
+    Settings "Clean up" button) is a future phase.  It never raises —
+    a locked or unreadable directory is skipped, because a cleanup pass
+    must not take the app down.
+    """
+    root = app_data_dir() / "screenshots"
+    deleted = 0
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return 0
+    for child in children:
+        try:
+            if not child.is_dir() or child.name in keep_hashes:
+                continue
+            shutil.rmtree(child)
+        except OSError:
+            continue
+        deleted += 1
+    return deleted

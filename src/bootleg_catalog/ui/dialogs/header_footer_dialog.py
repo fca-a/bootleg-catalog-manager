@@ -3,9 +3,10 @@
 Modal editor for a layout's optional page-header and page-footer rows
 (:class:`HeaderConfig` / :class:`FooterConfig`).  Each of the
 six slots is a small "None / Text / Logo" combo: None hides every
-widget for that row, Text shows the line edit + size + bold, Logo shows
-a "Choose Image..." button, a fixed-size thumbnail, and a width_mm spin
-box.  Pure UI: no probing, no session, no Catalog/SQLite.
+widget for that row, Text shows the line edit + size + bold + colour
+swatch, Logo shows a "Choose Image..." button, a fixed-size thumbnail,
+and a width_mm spin box.  Pure UI: no probing, no session, no
+Catalog/SQLite.
 
 Accept rules, per side:
 
@@ -41,9 +42,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap, QStandardItemModel
+from PySide6.QtGui import QColor, QPixmap, QStandardItemModel
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -82,6 +85,9 @@ _LOGO_PREVIEW_W = 80
 _LOGO_PREVIEW_H = 40
 _LOGO_MISSING_TEXT = "missing"
 
+# Swatch shown for a slot without a colour (the PDF draws it black).
+_COLOR_DEFAULT = "#000000"
+
 
 class _SideWidgets(NamedTuple):
     """Widget bundle for one side (header/footer) of the dialog."""
@@ -95,6 +101,7 @@ class _SideWidgets(NamedTuple):
     edits: dict[str, QLineEdit]
     sizes: dict[str, QSpinBox]
     bolds: dict[str, QCheckBox]
+    color_buttons: dict[str, QPushButton]
     logo_buttons: dict[str, QPushButton]
     logo_previews: dict[str, QLabel]
     logo_widths: dict[str, QDoubleSpinBox]
@@ -123,6 +130,8 @@ class HeaderFooterDialog(QDialog):
         # slot id ("header.left" ... "footer.right") -> absolute source
         # path chosen in THIS dialog session.
         self._pending_logos: dict[str, Path] = {}
+        # slot id -> chosen "#RRGGBB" text colour (None = default black).
+        self._slot_colors: dict[str, str | None] = {}
 
         self._result_header: HeaderConfig | None = None
         self._result_footer: FooterConfig | None = None
@@ -226,6 +235,7 @@ class HeaderFooterDialog(QDialog):
         edits: dict[str, QLineEdit] = {}
         sizes: dict[str, QSpinBox] = {}
         bolds: dict[str, QCheckBox] = {}
+        color_buttons: dict[str, QPushButton] = {}
         logo_buttons: dict[str, QPushButton] = {}
         logo_previews: dict[str, QLabel] = {}
         logo_widths: dict[str, QDoubleSpinBox] = {}
@@ -261,6 +271,18 @@ class HeaderFooterDialog(QDialog):
             bold.setObjectName(f"{prefix}{cap}Bold")
             grid.addWidget(bold, row, 4)
 
+            # Text colour: a swatch button next to size/bold.  Left
+            # click picks a colour, right click resets to the default
+            # black (same interaction as the designer's background
+            # swatches).
+            color_button = QPushButton(group)
+            color_button.setObjectName(f"{prefix}{cap}ColorButton")
+            color_button.setFixedSize(28, 22)
+            color_button.setToolTip(
+                "Text colour: left-click to pick, right-click to reset"
+            )
+            grid.addWidget(color_button, row, 5)
+
             # Logo widgets share the text cells of the row; visibility
             # swaps the two sets (hidden grid widgets take no space).
             logo_btn = QPushButton("Choose Image\u2026", group)
@@ -289,12 +311,16 @@ class HeaderFooterDialog(QDialog):
             edits[side] = edit
             sizes[side] = size
             bolds[side] = bold
+            color_buttons[side] = color_button
             logo_buttons[side] = logo_btn
             logo_previews[side] = logo_preview
             logo_widths[side] = logo_width
 
             kind.currentIndexChanged.connect(
                 lambda _index, p=prefix, k=side: self._apply_slot_mode(p, k)
+            )
+            color_button.clicked.connect(
+                lambda _checked=False, p=prefix, k=side: self._pick_slot_color(p, k)
             )
             logo_btn.clicked.connect(
                 lambda _checked=False, p=prefix, k=side: self._on_choose_logo(p, k)
@@ -313,6 +339,7 @@ class HeaderFooterDialog(QDialog):
             edits=edits,
             sizes=sizes,
             bolds=bolds,
+            color_buttons=color_buttons,
             logo_buttons=logo_buttons,
             logo_previews=logo_previews,
             logo_widths=logo_widths,
@@ -352,12 +379,16 @@ class HeaderFooterDialog(QDialog):
                 side.edits[key].setText(slot.text)
                 side.sizes[key].setValue(max(6, min(24, int(slot.font_size))))
                 side.bolds[key].setChecked(bool(slot.bold))
+                self._slot_colors[f"{side.prefix}.{key}"] = slot.color
+                self._update_color_swatch(side, key, slot.color)
             else:
                 # None slot.
                 combo.setCurrentIndex(combo.findData(_KIND_NONE))
                 side.edits[key].setText("")
                 side.sizes[key].setValue(10)
                 side.bolds[key].setChecked(False)
+                self._slot_colors[f"{side.prefix}.{key}"] = None
+                self._update_color_swatch(side, key, None)
 
     def _show_logo_image(
         self, side: _SideWidgets, key: str, logo_file: str | None
@@ -398,6 +429,7 @@ class HeaderFooterDialog(QDialog):
         side.edits[key].setVisible(show_text)
         side.sizes[key].setVisible(show_text)
         side.bolds[key].setVisible(show_text)
+        side.color_buttons[key].setVisible(show_text)
         side.logo_buttons[key].setVisible(show_logo)
         side.logo_previews[key].setVisible(show_logo)
         side.logo_widths[key].setVisible(show_logo)
@@ -412,6 +444,7 @@ class HeaderFooterDialog(QDialog):
             side.edits,
             side.sizes,
             side.bolds,
+            side.color_buttons,
             side.logo_buttons,
             side.logo_previews,
             side.logo_widths,
@@ -423,6 +456,32 @@ class HeaderFooterDialog(QDialog):
         return self._header_side if prefix == "header" else self._footer_side
 
     # -- Logo picking -------------------------------------------------------
+
+    def _pick_slot_color(self, prefix: str, key: str) -> None:
+        """Left-click: choose the slot's text colour.  Right-click: reset it."""
+        side = self._side_for(prefix)
+        if QApplication.mouseButtons() & Qt.MouseButton.RightButton:
+            self._slot_colors[f"{prefix}.{key}"] = None
+            self._update_color_swatch(side, key, None)
+            return
+        current = QColor(self._slot_colors.get(f"{prefix}.{key}") or _COLOR_DEFAULT)
+        chosen = QColorDialog.getColor(current, self, "Text Colour")
+        if not chosen.isValid():
+            return                          # colour dialog cancelled
+        name = chosen.name().upper()
+        self._slot_colors[f"{prefix}.{key}"] = name
+        self._update_color_swatch(side, key, name)
+
+    @staticmethod
+    def _update_color_swatch(
+        side: _SideWidgets, key: str, color: str | None
+    ) -> None:
+        """Show the slot's colour as the button's background swatch."""
+        shown = color if color is not None else _COLOR_DEFAULT
+        side.color_buttons[key].setStyleSheet(
+            f"QPushButton {{ background-color: {shown};"
+            " border: 1px solid #9CA3AF; }"
+        )
 
     def _on_choose_logo(self, prefix: str, key: str) -> None:
         """Ask for an image and remember it as this slot's pending logo."""
@@ -501,6 +560,7 @@ class HeaderFooterDialog(QDialog):
                 text=text,
                 font_size=side.sizes[key].value(),
                 bold=side.bolds[key].isChecked(),
+                color=self._slot_colors.get(f"{prefix}.{key}"),
             )
         if kind == _KIND_LOGO:
             width_mm = side.logo_widths[key].value()

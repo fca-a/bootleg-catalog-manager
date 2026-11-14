@@ -27,7 +27,7 @@ def layout() -> LayoutModel:
                 LayoutElement(kind="field", content="Show", field_type=FieldType.ARCHIVAL),
             ]),
         ],
-        recording_body=[
+        video_body=[
             LayoutLine(elements=[
                 LayoutElement(kind="field", content="Duration", field_type=FieldType.TECHNICAL),
             ]),
@@ -203,7 +203,7 @@ class TestLayoutSetter:
         new_layout = LayoutModel(
             name="New Layout",
             show_header=[],
-            recording_body=[],
+            video_body=[],
         )
         session.layout = new_layout
         assert session.layout.name == "New Layout"

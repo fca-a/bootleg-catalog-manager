@@ -121,7 +121,7 @@ def _make_layout(**overrides) -> LayoutModel:
                 LayoutElement(kind="field", content="Show", field_type=FieldType.ARCHIVAL),
             ]),
         ],
-        recording_body=[
+        video_body=[
             LayoutLine(elements=[
                 LayoutElement(kind="field", content="Duration", field_type=FieldType.TECHNICAL),
             ]),
@@ -146,14 +146,14 @@ class TestLayoutDesignerDialog:
         assert dlg._name_edit.text() == "Test Layout"
 
     def test_editors_contain_formatted_text(self, qt_app) -> None:
-        """Editors contain the formatted text of show_header and recording_body."""
+        """Editors contain the formatted text of show_header and video_body."""
         layout = _make_layout()
         dlg = LayoutDesignerDialog(layout)
         # Show header editor should contain the formatted header
         header_text = dlg._show_header_edit.toPlainText()
         assert "[Show]" in header_text
-        # Recording body editor should contain the formatted body
-        body_text = dlg._recording_body_edit.toPlainText()
+        # Video body editor should contain the formatted body
+        body_text = dlg._video_body_edit.toPlainText()
         assert "{Duration}" in body_text
 
     def test_change_name_and_save(self, qt_app) -> None:
@@ -179,15 +179,15 @@ class TestLayoutDesignerDialog:
         assert elems[1].content == " by "
         assert elems[2].content == "Artist"
 
-    def test_result_recording_body_reflects_editors(self, qt_app) -> None:
-        """result_layout.recording_body reflects the parsed editor content."""
+    def test_result_video_body_reflects_editors(self, qt_app) -> None:
+        """result_layout.video_body reflects the parsed editor content."""
         layout = _make_layout()
         dlg = LayoutDesignerDialog(layout)
-        dlg._recording_body_edit.setPlainText("{Duration} - {Resolution}")
+        dlg._video_body_edit.setPlainText("{Duration} - {Resolution}")
         dlg._on_save()
         assert dlg.result_layout is not None
-        assert len(dlg.result_layout.recording_body) == 1
-        elems = dlg.result_layout.recording_body[0].elements
+        assert len(dlg.result_layout.video_body) == 1
+        elems = dlg.result_layout.video_body[0].elements
         assert len(elems) == 3
         assert elems[0].content == "Duration"
         assert elems[2].content == "Resolution"
@@ -253,10 +253,10 @@ class TestLayoutDesignerDialog:
         """Double-clicking an archival palette item inserts [Name]."""
         layout = _make_layout()
         dlg = LayoutDesignerDialog(layout)
-        dlg._recording_body_edit.setFocus()
-        dlg._last_focused = dlg._recording_body_edit
+        dlg._video_body_edit.setFocus()
+        dlg._last_focused = dlg._video_body_edit
         dlg._insert_field("Show", technical=False)
-        text = dlg._recording_body_edit.toPlainText()
+        text = dlg._video_body_edit.toPlainText()
         assert "[Show]" in text
 
     def test_palette_lists_all_technical_fields(self, qt_app) -> None:
@@ -297,7 +297,7 @@ class TestLayoutDesignerDialog:
         # Also verify the recording-body editor schedules the timer
         dlg._preview_timer.stop()
         assert not dlg._preview_timer.isActive()
-        dlg._recording_body_edit.setPlainText("{Duration} {Resolution}")
+        dlg._video_body_edit.setPlainText("{Duration} {Resolution}")
         assert dlg._preview_timer.isActive()
 
     def test_debounce_timeout_updates_preview(self, qt_app) -> None:
@@ -411,6 +411,74 @@ class TestLayoutDesignerDialog:
         assert dlg.isMaximized()
 
 
+class TestBodyTabs:
+    """The body section is a Video Body / Audio Body tab pair."""
+
+    @staticmethod
+    def _av_layout() -> LayoutModel:
+        from bootleg_catalog.models.layout_model import FieldType
+
+        return _make_layout(
+            video_body=[
+                LayoutLine(elements=[
+                    LayoutElement(kind="field", content="Duration", field_type=FieldType.TECHNICAL),
+                ]),
+            ],
+            audio_body=[
+                LayoutLine(elements=[
+                    LayoutElement(kind="field", content="Audio Codec", field_type=FieldType.TECHNICAL),
+                ]),
+            ],
+        )
+
+    def test_two_tabs_titled_video_and_audio(self, qt_app) -> None:
+        dlg = LayoutDesignerDialog(self._av_layout())
+
+        assert dlg._body_tabs.count() == 2
+        assert dlg._body_tabs.tabText(0) == "Video Body"
+        assert dlg._body_tabs.tabText(1) == "Audio Body"
+        assert dlg._body_tabs.currentIndex() == 0
+
+    def test_editors_seed_from_layout(self, qt_app) -> None:
+        dlg = LayoutDesignerDialog(self._av_layout())
+
+        assert "{Duration}" in dlg._video_body_edit.toPlainText()
+        assert "{Audio Codec}" in dlg._audio_body_edit.toPlainText()
+
+    def test_result_audio_body_reflects_editor(self, qt_app) -> None:
+        dlg = LayoutDesignerDialog(self._av_layout())
+        dlg._audio_body_edit.setPlainText("{Audio Channels} / {Sample Rate}")
+        dlg._on_save()
+
+        assert dlg.result_layout is not None
+        assert len(dlg.result_layout.audio_body) == 1
+        elems = dlg.result_layout.audio_body[0].elements
+        assert [e.content for e in elems] == ["Audio Channels", " / ", "Sample Rate"]
+        # The video tab is untouched.
+        assert len(dlg.result_layout.video_body) == 1
+        assert dlg.result_layout.video_body[0].elements[0].content == "Duration"
+
+    def test_validation_scans_audio_editor(self, qt_app) -> None:
+        dlg = LayoutDesignerDialog(self._av_layout())
+        dlg._audio_body_edit.setPlainText("[Cast] {Fake}")
+
+        assert dlg._current_validation_issues() == [("{Fake}", "unknown")]
+
+    def test_palette_targets_focused_editor(self, qt_app) -> None:
+        dlg = LayoutDesignerDialog(self._av_layout())
+        dlg._last_focused = dlg._audio_body_edit
+        dlg._insert_field("Cast", technical=False)
+
+        assert "[Cast]" in dlg._audio_body_edit.toPlainText()
+
+    def test_text_changed_schedules_preview(self, qt_app) -> None:
+        dlg = LayoutDesignerDialog(self._av_layout())
+        with patch.object(dlg._preview_timer, "start") as mock_start:
+            dlg._audio_body_edit.setPlainText("{Duration}")
+
+        mock_start.assert_called()
+
+
 # ---------------------------------------------------------------------------
 # Page metaphor + near-chip tokens (L15.7a.2)
 # ---------------------------------------------------------------------------
@@ -419,13 +487,17 @@ class TestPageStyling:
     """The editors read as one document page, not two text areas."""
 
     def test_editors_share_one_page_frame(self, qt_app) -> None:
-        """Both editors sit inside the same 'layoutPage' frame."""
+        """The header editor and the tabbed body editors sit on one page."""
         dlg = LayoutDesignerDialog(_make_layout())
 
         parent = dlg._show_header_edit.parentWidget()
-        assert parent is dlg._recording_body_edit.parentWidget()
         assert parent.objectName() == "layoutPage"
         assert parent is dlg._page
+        # The body tab widget lives on the same page; both body editors
+        # are its tab pages (video first, audio second).
+        assert dlg._body_tabs.parentWidget() is parent
+        assert dlg._body_tabs.indexOf(dlg._video_body_edit) == 0
+        assert dlg._body_tabs.indexOf(dlg._audio_body_edit) == 1
 
     def test_page_frame_has_drop_shadow(self, qt_app) -> None:
         """The page floats on the desk via a QGraphicsDropShadowEffect."""
@@ -536,7 +608,7 @@ class TestBoldItalicPreview:
     def test_bold_marker_reaches_preview(self, qt_app) -> None:
         """`**bold**` renders a rich-text QLabel wrapped in <b>."""
         dlg = LayoutDesignerDialog(_make_layout())
-        dlg._recording_body_edit.setPlainText("**bold**")
+        dlg._video_body_edit.setPlainText("**bold**")
         dlg._update_preview()
 
         labels = [
@@ -548,7 +620,7 @@ class TestBoldItalicPreview:
     def test_italic_marker_reaches_preview(self, qt_app) -> None:
         """`*it*` renders a rich-text QLabel wrapped in <i>."""
         dlg = LayoutDesignerDialog(_make_layout())
-        dlg._recording_body_edit.setPlainText("*it*")
+        dlg._video_body_edit.setPlainText("*it*")
         dlg._update_preview()
 
         labels = [
@@ -737,11 +809,11 @@ class TestPageSetupScreenshots:
 
 
 class TestPageSetupBackgrounds:
-    """PageSetupDialog's Backgrounds group: five swatch buttons."""
+    """PageSetupDialog's Backgrounds group: four swatch buttons."""
 
-    def test_backgrounds_group_five_rows_and_accept(self, qt_app) -> None:
-        """Five swatch buttons exist; picked colours land on the right
-        config — the page four on PageConfig, the screenshot one on
+    def test_backgrounds_group_four_rows_and_accept(self, qt_app) -> None:
+        """Four swatch buttons exist; picked colours land on the right
+        config — the page three on PageConfig, the screenshot one on
         ScreenshotConfig."""
         dialog = PageSetupDialog(PageConfig())
 
@@ -750,10 +822,11 @@ class TestPageSetupBackgrounds:
             "pageBackgroundButton",
             "headerBackgroundButton",
             "footerBackgroundButton",
-            "bodyBackgroundButton",
             "screenshotBackgroundButton",
         ):
             assert dialog.findChild(QPushButton, name) is not None
+        # The body background row went with the removed body fill.
+        assert dialog.findChild(QPushButton, "bodyBackgroundButton") is None
 
         with patch(
             "bootleg_catalog.ui.dialogs.layout_designer_dialog."
@@ -810,7 +883,7 @@ class TestFormattingToolbar:
     def test_bold_wraps_selection(self, qt_app) -> None:
         """B on a plain selection wraps it in **...**."""
         dlg = LayoutDesignerDialog(_make_layout())
-        editor = dlg._recording_body_edit
+        editor = dlg._video_body_edit
         self._select(dlg, editor, "hello")
         assert dlg._bold_btn.isEnabled()
 
@@ -821,7 +894,7 @@ class TestFormattingToolbar:
     def test_bold_toggles_off(self, qt_app) -> None:
         """B again on the same selection removes the markers."""
         dlg = LayoutDesignerDialog(_make_layout())
-        editor = dlg._recording_body_edit
+        editor = dlg._video_body_edit
         self._select(dlg, editor, "hello")
         dlg._bold_btn.click()
         assert editor.toPlainText() == "**hello**"
@@ -836,7 +909,7 @@ class TestFormattingToolbar:
     def test_highlight_wraps_selection(self, qt_app) -> None:
         """Highlight wraps a plain selection in ==...==."""
         dlg = LayoutDesignerDialog(_make_layout())
-        editor = dlg._recording_body_edit
+        editor = dlg._video_body_edit
         self._select(dlg, editor, "hello")
 
         dlg._highlight_btn.click()

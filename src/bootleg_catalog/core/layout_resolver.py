@@ -45,7 +45,8 @@ class LayoutResolver:
         Parameters
         ----------
         layout:
-            The layout defining show_header and recording_body lines.
+            The layout defining the show_header and video/audio body
+            lines.
         groups:
             Show groups as produced by :func:`ShowGrouper.group_by_show`.
             Groups must already be sorted (Ungrouped last).
@@ -110,12 +111,19 @@ class LayoutResolver:
         layout: LayoutModel,
         recording: 'ExportRecording',
     ) -> tuple[list, list]:
-        """Resolve recording_body lines for a single recording.
+        """Resolve the body lines for a single recording.
+
+        Audio entries render ``layout.audio_body``; every other
+        recording renders ``layout.video_body``.
 
         Returns ``(resolved_lines, errors)``.
         """
-        if not layout.recording_body:
+        if recording.is_audio:
+            body = layout.audio_body
+        else:
+            body = layout.video_body
+        if not body:
             return [], []
         return self._field_resolver.resolve_lines(
-            layout.recording_body, recording,
+            body, recording,
         )

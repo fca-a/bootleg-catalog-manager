@@ -158,7 +158,7 @@ def _parse_field_type(value: str) -> FieldType:
 
 @dataclass
 class LayoutLine:
-    """A single line in a layout section (show_header or recording_body)."""
+    """A single line in a layout section (show_header or a body)."""
     elements: list[LayoutElement]
 
     def to_dict(self) -> dict[str, Any]:
@@ -229,13 +229,15 @@ class PageConfig:
     Per-side margins override the uniform ``margin_mm`` on that side;
     ``None`` falls back to ``margin_mm``.
 
-    The four optional background colours (``None`` = the exporter's
-    plain white page) paint the whole page, the header band, the footer
-    band and the body content area respectively.  Each is normalised in
+    The three optional background colours (``None`` = the exporter's
+    plain white page) paint the whole page, the header band, and the
+    footer band; the fill behind each screenshot is
+    ``ScreenshotConfig.background_color``.  Each is normalised in
     ``__post_init__``: a valid ``"#RRGGBB"`` is kept, anything else —
     including a non-None malformed value — falls back to ``None``
     silently, so a hand-edited or older payload can never break
-    loading.
+    loading.  ``from_dict`` also drops keys this class no longer
+    defines, so layouts saved before a field was removed still load.
     """
     page_size: str = "A4"              # "A4" | "Letter" | "A3"
     orientation: str = "portrait"      # "portrait" | "landscape"
@@ -251,7 +253,6 @@ class PageConfig:
     page_background_color: str | None = None
     header_background_color: str | None = None
     footer_background_color: str | None = None
-    body_background_color: str | None = None
 
     def __post_init__(self) -> None:
         self.width_mm, self.height_mm = page_size_dimensions_mm(
@@ -260,7 +261,6 @@ class PageConfig:
         self.page_background_color = _optional_hex(self.page_background_color)
         self.header_background_color = _optional_hex(self.header_background_color)
         self.footer_background_color = _optional_hex(self.footer_background_color)
-        self.body_background_color = _optional_hex(self.body_background_color)
 
     def effective_margins_mm(self) -> tuple[float, float, float, float]:
         """Return ``(top, right, bottom, left)`` effective margins in mm.
@@ -354,11 +354,14 @@ class TextSlot:
     ``text`` supports ``{Field}`` and ``[Field]`` markers, resolved at
     render time against a recording (see
     :func:`bootleg_catalog.core.text_slot_resolver.resolve_text_slot`).
-    Missing fields resolve to an empty string.
+    Missing fields resolve to an empty string.  ``color`` is an optional
+    "#RRGGBB" foreground for the slot's text (``None`` renders in the
+    default black).
     """
     text: str = ""
     font_size: int = 10
     bold: bool = False
+    color: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -520,10 +523,11 @@ class FooterConfig:
 class LayoutModel:
     """Complete layout definition for an export.
 
-    The layout has two sections:
+    The layout has three sections:
 
     - ``show_header``: lines rendered once per show group.
-    - ``recording_body``: lines rendered for each recording within a show.
+    - ``video_body``: lines rendered for each VIDEO recording in a show.
+    - ``audio_body``: lines rendered for each AUDIO recording in a show.
 
     ``separator`` is the character(s) drawn between show groups (or
     ``None`` for no separator).
@@ -532,10 +536,16 @@ class LayoutModel:
     (text or logo); both default to ``None`` and are
     serialised only when set, so layouts saved before they existed
     load unchanged.
+
+    Layout JSON written before the audio body existed stores a single
+    ``"recording_body"``; :meth:`from_dict` maps that legacy key onto
+    ``video_body`` and copies it to ``audio_body`` so old layouts keep
+    rendering both kinds of recording.
     """
     name: str
     show_header: list[LayoutLine]
-    recording_body: list[LayoutLine]
+    video_body: list[LayoutLine]
+    audio_body: list[LayoutLine] = field(default_factory=list)
     separator: str | None = "\u2500"  # ─
     page_config: PageConfig = field(default_factory=PageConfig)
     screenshot_config: ScreenshotConfig = field(default_factory=ScreenshotConfig)
@@ -548,7 +558,8 @@ class LayoutModel:
         d: dict[str, Any] = {
             "name": self.name,
             "show_header": [line.to_dict() for line in self.show_header],
-            "recording_body": [line.to_dict() for line in self.recording_body],
+            "video_body": [line.to_dict() for line in self.video_body],
+            "audio_body": [line.to_dict() for line in self.audio_body],
             "separator": self.separator,
             "page_config": self.page_config.to_dict(),
             "screenshot_config": self.screenshot_config.to_dict(),
@@ -569,10 +580,20 @@ class LayoutModel:
         name = data["name"]
         raw_header = data.get("header")
         raw_footer = data.get("footer")
+        if "video_body" in data:
+            video_raw = data.get("video_body", [])
+            audio_raw = data.get("audio_body", [])
+        else:
+            # Legacy layouts (no "video_body") stored one "recording_body"
+            # for every recording: load it as the video body and reuse it
+            # for audio so old layouts keep working for both.
+            video_raw = data.get("recording_body", [])
+            audio_raw = video_raw
         return cls(
             name=name,
             show_header=[LayoutLine.from_dict(l) for l in data.get("show_header", [])],
-            recording_body=[LayoutLine.from_dict(l) for l in data.get("recording_body", [])],
+            video_body=[LayoutLine.from_dict(l) for l in video_raw],
+            audio_body=[LayoutLine.from_dict(l) for l in audio_raw],
             separator=data.get("separator", "\u2500"),
             page_config=PageConfig.from_dict(data.get("page_config", {})),
             screenshot_config=ScreenshotConfig.from_dict(data.get("screenshot_config", {})),

@@ -46,7 +46,7 @@ def _make_layout(name: str = "Test Layout") -> LayoutModel:
                 ),
             ]),
         ],
-        recording_body=[
+        video_body=[
             LayoutLine(elements=[
                 LayoutElement(
                     kind="field", content="Duration",
@@ -83,7 +83,7 @@ def _rich_layout(name: str = "Rich Layout") -> LayoutModel:
                 LayoutElement(kind="text", content=")"),
             ]),
         ],
-        recording_body=[
+        video_body=[
             LayoutLine(elements=[
                 LayoutElement(kind="text", content="Format: "),
                 LayoutElement(
@@ -134,7 +134,7 @@ class TestSaveLoad:
         loaded = mgr.load("Rich Layout")
         assert loaded == original
         assert loaded.show_header == original.show_header
-        assert loaded.recording_body == original.recording_body
+        assert loaded.video_body == original.video_body
         assert loaded.separator == "="
         assert loaded.page_config == original.page_config
         assert loaded.page_config.margin_mm == 20.0
@@ -142,7 +142,7 @@ class TestSaveLoad:
         assert loaded.screenshot_config == original.screenshot_config
         assert loaded.screenshot_config.enabled is False
         assert loaded.screenshot_config.layout == "grid"
-        assert loaded.recording_body[0].elements[1].field_type == FieldType.TECHNICAL
+        assert loaded.video_body[0].elements[1].field_type == FieldType.TECHNICAL
 
     def test_load_missing_raises(self, tmp_path: Path) -> None:
         mgr = LayoutManager(base_dir=tmp_path)
@@ -174,8 +174,8 @@ class TestSaveLoad:
 
     def test_save_overwrites_same_name(self, tmp_path: Path) -> None:
         mgr = LayoutManager(base_dir=tmp_path)
-        mgr.save(LayoutModel(name="Dup", show_header=[], recording_body=[], separator="I"))
-        mgr.save(LayoutModel(name="Dup", show_header=[], recording_body=[], separator="II"))
+        mgr.save(LayoutModel(name="Dup", show_header=[], video_body=[], separator="I"))
+        mgr.save(LayoutModel(name="Dup", show_header=[], video_body=[], separator="II"))
         assert mgr.list_layouts() == ["Dup"]
         assert len(list(tmp_path.glob("*.json"))) == 1
         assert mgr.load("Dup").separator == "II"
@@ -408,7 +408,7 @@ class TestLogoStorage:
         layout = LayoutModel(
             name="Logo Layout",
             show_header=[],
-            recording_body=[],
+            video_body=[],
             header=HeaderConfig(enabled=True, center=LogoSlot(width_mm=15)),
         )
 
@@ -435,7 +435,7 @@ class TestLogoStorage:
         layout = LayoutModel(
             name="Default",
             show_header=[],
-            recording_body=[],
+            video_body=[],
             header=HeaderConfig(enabled=True, center=LogoSlot(width_mm=20)),
         )
 
@@ -470,7 +470,7 @@ class TestLogoStorage:
         layout = LayoutModel(
             name="Default",
             show_header=[],
-            recording_body=[],
+            video_body=[],
             header=HeaderConfig(enabled=True, center=LogoSlot(width_mm=20)),
         )
 
@@ -489,7 +489,7 @@ class TestLogoStorage:
             LayoutModel(
                 name="With Logos",
                 show_header=[],
-                recording_body=[],
+                video_body=[],
                 header=HeaderConfig(
                     enabled=True,
                     center=LogoSlot(
@@ -523,7 +523,7 @@ class TestLogoStorage:
         layout = LayoutModel(
             name="Stale Logo",
             show_header=[],
-            recording_body=[],
+            video_body=[],
             header=HeaderConfig(
                 enabled=True,
                 center=LogoSlot(
@@ -555,7 +555,7 @@ class TestEnsureDefault:
         layout = mgr.ensure_default()
         assert layout.name == "Default"
         assert len(layout.show_header) > 0
-        assert len(layout.recording_body) > 0
+        assert len(layout.video_body) > 0
         assert mgr.list_layouts() == ["Default"]
         assert (tmp_path / "Default.json").is_file()
 
@@ -608,7 +608,7 @@ class TestDefaultLayout:
         assert isinstance(layout, LayoutModel)
         assert layout.name == "Default"
         assert len(layout.show_header) > 0
-        assert len(layout.recording_body) > 0
+        assert len(layout.video_body) > 0
         assert layout.separator == "-"  # Bug F.2: ASCII default, not U+2500
         assert layout.page_config == PageConfig()
         assert layout.screenshot_config == ScreenshotConfig()
@@ -624,7 +624,7 @@ class TestDefaultLayout:
 
     def test_field_types_match_registry(self) -> None:
         layout = default_layout()
-        for line in layout.show_header + layout.recording_body:
+        for line in layout.show_header + layout.video_body:
             for element in line.elements:
                 if element.kind == "field":
                     assert element.field_type is not None

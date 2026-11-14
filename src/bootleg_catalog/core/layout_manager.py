@@ -182,7 +182,7 @@ def default_layout() -> LayoutModel:
     technical fields use ``{...}`` semantics (``FieldType.TECHNICAL``).
     Page and screenshot settings stay at their dataclass defaults.
     """
-    return LayoutModel(
+    layout = LayoutModel(
         name="Default",
         show_header=[
             LayoutLine(elements=[
@@ -221,7 +221,7 @@ def default_layout() -> LayoutModel:
                 ),
             ]),
         ],
-        recording_body=[
+        video_body=[
             LayoutLine(elements=[
                 LayoutElement(kind="text", content="Format: "),
                 LayoutElement(
@@ -261,6 +261,10 @@ def default_layout() -> LayoutModel:
         ],
         separator="-",
     )
+    # Audio entries keep rendering the default body too: the legacy
+    # single-body layouts served both kinds of recording from one list.
+    layout.audio_body = list(layout.video_body)
+    return layout
 
 
 # ---------------------------------------------------------------------------

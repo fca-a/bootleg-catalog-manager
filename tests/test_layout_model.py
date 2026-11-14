@@ -330,24 +330,22 @@ class TestScreenshotConfig:
 
 
 # ---------------------------------------------------------------------------
-# Background colours (page / header / footer / body / screenshot)
+# Background colours (page / header / footer / screenshot)
 # ---------------------------------------------------------------------------
 
 class TestBackgroundColors:
-    """All five background colours round-trip; invalid values → None."""
+    """All background colours round-trip; invalid values → None."""
 
     def test_roundtrip_and_invalid_falls_back_to_none(self) -> None:
         pc = PageConfig(
             page_background_color="#112233",
             header_background_color="#223344",
             footer_background_color="#334455",
-            body_background_color="#445566",
         )
         restored = PageConfig.from_dict(pc.to_dict())
         assert restored.page_background_color == "#112233"
         assert restored.header_background_color == "#223344"
         assert restored.footer_background_color == "#334455"
-        assert restored.body_background_color == "#445566"
 
         sc = ScreenshotConfig(background_color="#778899")
         restored_shot = ScreenshotConfig.from_dict(sc.to_dict())
@@ -355,15 +353,18 @@ class TestBackgroundColors:
         assert restored_shot.background_color == "#778899"
 
         # Invalid non-None values fall back to None silently, and a
-        # payload predating the keys loads with None for all five.
+        # payload predating the keys loads with None throughout.
         bad_page = PageConfig.from_dict({
             "page_background_color": "red",
             "footer_background_color": "#12345",   # only 5 digits
         })
         assert bad_page.page_background_color is None
         assert bad_page.footer_background_color is None
-        assert PageConfig.from_dict({}).body_background_color is None
         assert PageConfig.from_dict({}).header_background_color is None
+        # A payload saved before the body colour was removed still
+        # loads: from_dict drops keys the class no longer defines.
+        legacy = PageConfig.from_dict({"body_background_color": "#445566"})
+        assert "body_background_color" not in legacy.to_dict()
         assert ScreenshotConfig.from_dict(
             {"background_color": 42}
         ).background_color is None
@@ -403,7 +404,7 @@ class TestLogoSlot:
         layout = LayoutModel(
             name="With Logo",
             show_header=[],
-            recording_body=[],
+            video_body=[],
             header=HeaderConfig(
                 enabled=True,
                 center=LogoSlot(width_mm=15, logo_file="x.png"),
@@ -421,7 +422,7 @@ class TestLogoSlot:
         layout = LayoutModel.from_dict({
             "name": "Legacy Header",
             "show_header": [],
-            "recording_body": [],
+            "video_body": [],
             "header": {
                 "enabled": True,
                 "scope": "all",
@@ -440,7 +441,7 @@ class TestLogoSlot:
         layout = LayoutModel.from_dict({
             "name": "Logo Header",
             "show_header": [],
-            "recording_body": [],
+            "video_body": [],
             "header": {
                 "enabled": True,
                 "scope": "all",
@@ -460,7 +461,7 @@ class TestHeaderConfig:
         layout = LayoutModel(
             name="With Header",
             show_header=[],
-            recording_body=[],
+            video_body=[],
             header=HeaderConfig(
                 enabled=True,
                 scope="all",
@@ -496,14 +497,14 @@ class TestFooterConfig:
 class TestLayoutWithoutHeaderFooter:
     def test_serializes_without_header_footer_keys(self) -> None:
         """LayoutModel without header/footer omits those keys on save."""
-        layout = LayoutModel(name="No Chrome", show_header=[], recording_body=[])
+        layout = LayoutModel(name="No Chrome", show_header=[], video_body=[])
         d = layout.to_dict()
         assert "header" not in d
         assert "footer" not in d
 
     def test_loading_dict_without_keys_yields_none(self) -> None:
         """Loading a dict without header/footer keys yields None for both."""
-        layout = LayoutModel(name="No Chrome", show_header=[], recording_body=[])
+        layout = LayoutModel(name="No Chrome", show_header=[], video_body=[])
         restored = LayoutModel.from_dict(layout.to_dict())
         assert restored.header is None
         assert restored.footer is None
@@ -528,7 +529,7 @@ class TestLayoutModel:
                     LayoutElement(kind="field", content="Country", field_type=FieldType.ARCHIVAL),
                 ]),
             ],
-            recording_body=[
+            video_body=[
                 LayoutLine(elements=[
                     LayoutElement(kind="field", content="Duration", field_type=FieldType.TECHNICAL),
                     LayoutElement(kind="text", content=" | "),
@@ -546,10 +547,11 @@ class TestLayoutModel:
     def test_creation(self, sample_layout: LayoutModel) -> None:
         assert sample_layout.name == "Default"
         assert len(sample_layout.show_header) == 2
-        assert len(sample_layout.recording_body) == 2
+        assert len(sample_layout.video_body) == 2
 
     def test_defaults(self) -> None:
-        layout = LayoutModel(name="Empty", show_header=[], recording_body=[])
+        layout = LayoutModel(name="Empty", show_header=[], video_body=[])
+        assert layout.audio_body == []
         assert layout.separator == "\u2500"
         assert isinstance(layout.page_config, PageConfig)
         assert isinstance(layout.screenshot_config, ScreenshotConfig)
@@ -558,7 +560,9 @@ class TestLayoutModel:
         d = sample_layout.to_dict()
         assert d["name"] == "Default"
         assert len(d["show_header"]) == 2
-        assert len(d["recording_body"]) == 2
+        assert len(d["video_body"]) == 2
+        assert d["audio_body"] == []
+        assert "recording_body" not in d
         assert d["separator"] == "\u2500"
         assert "page_config" in d
         assert "screenshot_config" in d
@@ -568,13 +572,14 @@ class TestLayoutModel:
         restored = LayoutModel.from_dict(d)
         assert restored.name == sample_layout.name
         assert len(restored.show_header) == len(sample_layout.show_header)
-        assert len(restored.recording_body) == len(sample_layout.recording_body)
+        assert len(restored.video_body) == len(sample_layout.video_body)
+        assert restored.audio_body == []
 
     def test_roundtrip_preserves_field_types(self, sample_layout: LayoutModel) -> None:
         d = sample_layout.to_dict()
         restored = LayoutModel.from_dict(d)
         # Check that field_type is preserved for all field elements
-        for line in restored.show_header + restored.recording_body:
+        for line in restored.show_header + restored.video_body:
             for elem in line.elements:
                 if elem.kind == "field":
                     # field_type must not be None
@@ -595,7 +600,7 @@ class TestLayoutModel:
         layout = LayoutModel(
             name="No Sep",
             show_header=[],
-            recording_body=[],
+            video_body=[],
             separator=None,
         )
         d = layout.to_dict()
@@ -607,7 +612,7 @@ class TestLayoutModel:
         layout = LayoutModel(
             name="Custom",
             show_header=[],
-            recording_body=[],
+            video_body=[],
             page_config=PageConfig(page_size="A3", margin_mm=20),
         )
         d = layout.to_dict()
@@ -619,7 +624,7 @@ class TestLayoutModel:
         layout = LayoutModel(
             name="Screenshots",
             show_header=[],
-            recording_body=[],
+            video_body=[],
             screenshot_config=ScreenshotConfig(enabled=False, max_width_px=400),
         )
         d = layout.to_dict()
@@ -628,12 +633,77 @@ class TestLayoutModel:
         assert restored.screenshot_config.max_width_px == 400
 
     def test_empty_show_header(self) -> None:
-        layout = LayoutModel(name="X", show_header=[], recording_body=[])
+        layout = LayoutModel(name="X", show_header=[], video_body=[])
         assert layout.show_header == []
 
-    def test_empty_recording_body(self) -> None:
-        layout = LayoutModel(name="X", show_header=[], recording_body=[])
-        assert layout.recording_body == []
+    def test_empty_video_body(self) -> None:
+        layout = LayoutModel(name="X", show_header=[], video_body=[])
+        assert layout.video_body == []
+
+
+class TestAudioBodyAndLegacyFormat:
+    """audio_body and the legacy "recording_body" JSON compatibility."""
+
+    @staticmethod
+    def _legacy_dict() -> dict:
+        # Shape written by every layout saved before the audio body
+        # existed: one "recording_body" list for all recordings.
+        return {
+            "name": "Old",
+            "show_header": [],
+            "recording_body": [
+                {
+                    "elements": [
+                        {
+                            "kind": "field", "content": "Duration",
+                            "field_type": "technical",
+                        },
+                    ],
+                },
+            ],
+        }
+
+    def test_legacy_recording_body_maps_to_both_bodies(self) -> None:
+        layout = LayoutModel.from_dict(self._legacy_dict())
+        assert len(layout.video_body) == 1
+        assert len(layout.audio_body) == 1
+        assert layout.video_body[0].to_dict() == layout.audio_body[0].to_dict()
+        # The bodies are independent copies, not one shared list.
+        layout.audio_body.append(LayoutLine(elements=[]))
+        assert len(layout.video_body) == 1
+
+    def test_legacy_dict_reemits_new_keys(self) -> None:
+        d = LayoutModel.from_dict(self._legacy_dict()).to_dict()
+        assert "recording_body" not in d
+        assert len(d["video_body"]) == 1
+        assert len(d["audio_body"]) == 1
+
+    def test_new_format_keeps_bodies_distinct(self) -> None:
+        data = {
+            "name": "AV",
+            "show_header": [],
+            "video_body": [
+                {"elements": [{"kind": "text", "content": "VIDEO"}]},
+            ],
+            "audio_body": [
+                {"elements": [{"kind": "text", "content": "AUDIO"}]},
+            ],
+        }
+        layout = LayoutModel.from_dict(data)
+        assert layout.video_body[0].elements[0].content == "VIDEO"
+        assert layout.audio_body[0].elements[0].content == "AUDIO"
+
+    def test_audio_body_roundtrips(self) -> None:
+        layout = LayoutModel(
+            name="AV", show_header=[], video_body=[], audio_body=[
+                LayoutLine(elements=[
+                    LayoutElement(kind="text", content="AUDIO"),
+                ]),
+            ],
+        )
+        restored = LayoutModel.from_dict(layout.to_dict())
+        assert len(restored.audio_body) == 1
+        assert restored.audio_body[0].elements[0].content == "AUDIO"
 
 
 # ---------------------------------------------------------------------------
@@ -659,7 +729,7 @@ class TestFullRoundtrip:
                     LayoutElement(kind="field", content="Country", field_type=FieldType.ARCHIVAL),
                 ]),
             ],
-            recording_body=[
+            video_body=[
                 LayoutLine(elements=[
                     LayoutElement(kind="text", content="Format: "),
                     LayoutElement(kind="field", content="Extension", field_type=FieldType.TECHNICAL),
@@ -704,9 +774,9 @@ class TestFullRoundtrip:
         assert h1.elements[1].content == ", "
         assert h1.elements[2].content == "Country"
 
-        # Verify recording_body
-        assert len(restored.recording_body) == 3
-        rb0 = restored.recording_body[0]
+        # Verify video_body
+        assert len(restored.video_body) == 3
+        rb0 = restored.video_body[0]
         assert rb0.elements[0].content == "Format: "
         assert rb0.elements[1].content == "Extension"
         assert rb0.elements[1].field_type == FieldType.TECHNICAL

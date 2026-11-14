@@ -42,16 +42,15 @@ carry text and optional logo images.
 
 ## Background colors
 
-The page setup dialog also has a Backgrounds group with five colors, one
-per area of the page. Any of the five can be left unset, which keeps the
-export's default — a white page with no fills:
+The page setup dialog also has a Backgrounds group with four colors. Any
+of them can be left unset, which keeps the export's default — a white
+page with no fills:
 
 - **Page background** — the whole page, behind everything
 - **Header background** — the band across the top margin, behind the
   header text
 - **Footer background** — the band across the bottom margin, behind the
   footer text
-- **Body background** — the content column between the two bands
 - **Screenshot background** — the fill behind each image placed by
   `[Screenshot:N]`
 

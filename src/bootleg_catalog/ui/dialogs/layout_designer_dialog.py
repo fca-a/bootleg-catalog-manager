@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -236,7 +237,8 @@ class LayoutDesignerDialog(QDialog):
 
         # Connect text changes to debounced preview
         self._show_header_edit.textChanged.connect(self._schedule_preview)
-        self._recording_body_edit.textChanged.connect(self._schedule_preview)
+        self._video_body_edit.textChanged.connect(self._schedule_preview)
+        self._audio_body_edit.textChanged.connect(self._schedule_preview)
 
         # Initial preview
         self._update_preview()
@@ -305,9 +307,10 @@ class LayoutDesignerDialog(QDialog):
     def _build_editors(self) -> QWidget:
         """Build the text editors (center column, one floating page).
 
-        Both editors live inside a single ``layoutPage`` frame — a
-        white sheet with a hairline border and a soft drop shadow,
-        floating on a grey desk.
+        The header editor and the tabbed video/audio body editors all
+        live inside a single ``layoutPage`` frame — a white sheet with
+        a hairline border and a soft drop shadow, floating on a grey
+        desk.
         """
         widget = QWidget()
         widget.setStyleSheet("background-color: #F3F4F6;")
@@ -351,15 +354,29 @@ class LayoutDesignerDialog(QDialog):
 
         page_layout.addWidget(self._make_divider())
 
-        # --- Recording Body section (expands) ---
-        page_layout.addWidget(self._make_section_label("Recording Body"))
-        self._recording_body_edit = LayoutEditorView(self._page)
-        self._recording_body_edit.setPlainText(
-            format_layout_lines(self._input_layout.recording_body)
+        # --- Body section: Video Body / Audio Body tabs (expands) ---
+        # Both body editors live on the same page frame, one per tab;
+        # the tab bar itself carries the section label.
+        self._body_tabs = QTabWidget(self._page)
+        self._body_tabs.setObjectName("bodyTabs")
+
+        self._video_body_edit = LayoutEditorView(self._body_tabs)
+        self._video_body_edit.setPlainText(
+            format_layout_lines(self._input_layout.video_body)
         )
-        self._recording_body_edit.setTabChangesFocus(True)
-        self._recording_body_edit.installEventFilter(self)
-        page_layout.addWidget(self._recording_body_edit, 1)
+        self._video_body_edit.setTabChangesFocus(True)
+        self._video_body_edit.installEventFilter(self)
+        self._body_tabs.addTab(self._video_body_edit, "Video Body")
+
+        self._audio_body_edit = LayoutEditorView(self._body_tabs)
+        self._audio_body_edit.setPlainText(
+            format_layout_lines(self._input_layout.audio_body)
+        )
+        self._audio_body_edit.setTabChangesFocus(True)
+        self._audio_body_edit.installEventFilter(self)
+        self._body_tabs.addTab(self._audio_body_edit, "Audio Body")
+
+        page_layout.addWidget(self._body_tabs, 1)
 
         # Field-reference status line: hidden until an editor
         # contains wrong-category or unknown tokens.
@@ -369,20 +386,24 @@ class LayoutDesignerDialog(QDialog):
         self._validation_label.hide()
         page_layout.addWidget(self._validation_label)
 
-        # The formatting toolbar enables on a live selection
-        # in whichever editor last had focus.
+        # The formatting toolbar enables on a live selection in
+        # whichever editor last had focus — header or either body tab.
         self._show_header_edit.selectionChanged.connect(
             self._update_toolbar_state
         )
-        self._recording_body_edit.selectionChanged.connect(
+        self._video_body_edit.selectionChanged.connect(
+            self._update_toolbar_state
+        )
+        self._audio_body_edit.selectionChanged.connect(
             self._update_toolbar_state
         )
 
         layout.addWidget(self._page, 1)
 
-        # Syntax highlighting lives on the views; keep the old names.
+        # Syntax highlighting lives on the views.
         self._show_header_hl = self._show_header_edit.highlighter
-        self._recording_body_hl = self._recording_body_edit.highlighter
+        self._video_body_hl = self._video_body_edit.highlighter
+        self._audio_body_hl = self._audio_body_edit.highlighter
 
         return widget
 
@@ -715,7 +736,11 @@ class LayoutDesignerDialog(QDialog):
         """Return the list of (token_text, kind) issues currently present,
         where kind is "wrong_category" or "unknown"."""
         issues: list[tuple[str, str]] = []
-        for editor in (self._show_header_edit, self._recording_body_edit):
+        for editor in (
+            self._show_header_edit,
+            self._video_body_edit,
+            self._audio_body_edit,
+        ):
             it = FIELD_TOKEN_RE.globalMatch(editor.toPlainText())
             while it.hasNext():
                 token = it.next().captured()
@@ -763,13 +788,15 @@ class LayoutDesignerDialog(QDialog):
         """Rebuild the live preview from current editor content."""
         try:
             show_header = parse_layout_lines(self._show_header_edit.toPlainText())
-            recording_body = parse_layout_lines(self._recording_body_edit.toPlainText())
+            video_body = parse_layout_lines(self._video_body_edit.toPlainText())
+            audio_body = parse_layout_lines(self._audio_body_edit.toPlainText())
 
             layout = replace(
                 self._input_layout,
                 name=self._name_edit.text().strip() or "Untitled",
                 show_header=show_header,
-                recording_body=recording_body,
+                video_body=video_body,
+                audio_body=audio_body,
                 screenshot_config=self._current_screenshot_config,
                 header=self._current_header,
                 footer=self._current_footer,
@@ -846,14 +873,16 @@ class LayoutDesignerDialog(QDialog):
             return
 
         show_header = parse_layout_lines(self._show_header_edit.toPlainText())
-        recording_body = parse_layout_lines(self._recording_body_edit.toPlainText())
+        video_body = parse_layout_lines(self._video_body_edit.toPlainText())
+        audio_body = parse_layout_lines(self._audio_body_edit.toPlainText())
 
         def _build_result() -> LayoutModel:
             return replace(
                 self._input_layout,
                 name=name,
                 show_header=show_header,
-                recording_body=recording_body,
+                video_body=video_body,
+                audio_body=audio_body,
                 page_config=self._current_page_config,
                 screenshot_config=self._current_screenshot_config,
                 header=self._current_header,
@@ -1128,7 +1157,7 @@ class PageSetupDialog(QDialog):
         # the border-colour control above: the button text and background
         # show the current colour ("None" when unset).  Left-click picks
         # a colour; right-click clears back to None.  The screenshot
-        # colour belongs to the ScreenshotConfig, the other four to the
+        # colour belongs to the ScreenshotConfig, the other three to the
         # PageConfig — see _on_accept.
         bg_box = QGroupBox("Backgrounds")
         bg_box.setObjectName("backgroundsGroupBox")
@@ -1137,7 +1166,6 @@ class PageSetupDialog(QDialog):
             "page": page_config.page_background_color,
             "header": page_config.header_background_color,
             "footer": page_config.footer_background_color,
-            "body": page_config.body_background_color,
             "screenshot": shots.background_color,
         }
         self._bg_buttons: dict[str, QPushButton] = {}
@@ -1145,7 +1173,6 @@ class PageSetupDialog(QDialog):
             ("page", "Page background", "pageBackgroundButton"),
             ("header", "Header background", "headerBackgroundButton"),
             ("footer", "Footer background", "footerBackgroundButton"),
-            ("body", "Body background", "bodyBackgroundButton"),
             ("screenshot", "Screenshot background", "screenshotBackgroundButton"),
         )):
             bg_layout.addWidget(QLabel(label_text + ":"), row, 0)
@@ -1290,7 +1317,6 @@ class PageSetupDialog(QDialog):
             page_background_color=self._bg_colors["page"],
             header_background_color=self._bg_colors["header"],
             footer_background_color=self._bg_colors["footer"],
-            body_background_color=self._bg_colors["body"],
         )
         self._result_screenshot_config = replace(
             self._initial_screenshots,

@@ -76,6 +76,7 @@ class ExportRecording:
     master: str | None = None
     notes: str | None = None
     description: str | None = None
+    cast: str | None = None
 
     # --- Screenshots (auto-discovered from sidecars) ---
     screenshot_paths: list[str] = field(default_factory=list)

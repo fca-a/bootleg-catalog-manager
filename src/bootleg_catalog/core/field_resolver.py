@@ -191,7 +191,7 @@ class FieldResolver:
         lines: list[LayoutLine],
         recording: ExportRecording,
     ) -> tuple[list[ResolvedLine], list[FieldResolutionError]]:
-        """Resolve multiple lines (e.g. a recording_body section)."""
+        """Resolve multiple lines (e.g. a video/audio body section)."""
         all_errors: list[FieldResolutionError] = []
         resolved_lines: list[ResolvedLine] = []
 

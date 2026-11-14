@@ -1,43 +1,58 @@
-"""Layout-based PDF exporter.
+"""Layout-based PDF export (Qt native writer).
 
-Consumes a :class:`ResolvedExportDocument` and produces a PDF file.
+Rendering uses Qt's own PDF backend — :class:`PySide6.QtGui.QPdfWriter`
+driven by a :class:`PySide6.QtGui.QTextDocument` — fed HTML built from
+a :class:`ResolvedExportDocument`, structurally mirroring the Export
+Preview (bold 13 pt section titles, per-element spans,
+screenshot runs).  Pagination, line wrapping and image embedding are
+all handled by Qt, not by hand-calculated rectangles.
 
-Public API
-----------
-- :func:`export_layout_pdf` — the single entry point.
-- :func:`resolve_text_slot` — resolves ``{Field}``/``[Field]`` markers
-  in a header/footer :class:`~bootleg_catalog.models.layout_model.TextSlot`.
-- :func:`resolve_logo_slot` — maps a header/footer
-  :class:`~bootleg_catalog.models.layout_model.LogoSlot` to an existing
-  image path under ``app_data_dir()/layouts/``, or ``None``.
+Because Qt ignores CSS ``width``/``max-width``, ``height: auto`` and
+floats, the base layout is pinned from Python: the text column is
+bounded by ``QTextDocument.setTextWidth(usable_width_px(...))``, every
+screenshot is sized to exact integer ``width``/``height`` (real pixel
+dimensions read via PIL, scaled to fit a share of that column) inside a
+fixed-layout ``<table>``, and the configured families are declared in
+the ``<head>`` style block (and loaded from file when the setting is a
+font path).
+
+Page chrome — the page/header/footer background fills and the
+header/footer slot text — is NOT part of that HTML: a QTextDocument can
+only emit a band once, in the flow, so :func:`export_layout_pdf` paints
+chrome itself with a :class:`PySide6.QtGui.QPainter` loop, once per
+page, before drawing that page's body slice on top with
+``QTextDocument.drawContents``.  The writer carries ZERO page margins so
+the painter works in plain page coordinates (0,0 = page top-left); the
+PageConfig margins are applied by translating the body into the content
+box — which is also what lets the chrome sit inside the margin area,
+centred on each margin's midline like the Preview's bands.
+
+The document is paginated against the PageConfig-derived box
+(``setPageSize(usable_width_px, usable_height_px)``) so every page slice
+has an exact height.  Because Qt 6's CSS has no ``page-break-inside``
+support at all, recordings that would straddle a page break are found by
+a measurement pass and moved whole with ``page-break-before: always``
+(``_avoid_straddle_breaks``); the same pass moves an orphaned Show
+Header onto the page with its first recording, since Qt also ignores
+``page-break-after: avoid``.  Recording wrappers carry a 25 px bottom
+margin and screenshot tables an 8 px top margin for the spacing between
+blocks (Qt honours longhand ``margin-*`` on tables).
+
+Public entry point is :func:`export_layout_pdf`, whose signature is
+unchanged.  Validation (latin-1 text, destination, screenshots) and the
+header/footer slot resolution helpers are shared with the preview and
+XLSX paths and are unchanged.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import re
-import sys
 import tempfile
+from html import escape
 from pathlib import Path
 from typing import NamedTuple
-
-from fpdf import FPDF
-
-try:
-    # Optional accelerator: reads a font's real family name from its
-    # name table, and enumerates the subfonts inside a .ttc
-    # collection.  Never a hard dependency — the exporter falls back
-    # to a filename heuristic when it is absent, and skips .ttc files
-    # entirely (with a warning).
-    from fontTools.ttLib import TTCollection as _TTCollection
-    from fontTools.ttLib import TTFont as _TTFont
-    from fontTools.varLib.instancer import (
-        instantiateVariableFont as _instantiateVariableFont,
-    )
-except ImportError:  # pragma: no cover - depends on the environment
-    _TTCollection = None
-    _TTFont = None
-    _instantiateVariableFont = None
 
 from bootleg_catalog.core.field_resolver import FieldResolver, ResolvedLine
 from bootleg_catalog.core.layout_text import parse_layout_lines
@@ -47,10 +62,10 @@ from bootleg_catalog.models.layout_model import (
     HeaderConfig,
     LogoSlot,
     PageConfig,
+    ScreenshotConfig,
     TextSlot,
 )
 from bootleg_catalog.models.resolved_export import ResolvedExportDocument
-from bootleg_catalog.utils.logging import get_logger
 from bootleg_catalog.utils.paths import app_data_dir
 
 
@@ -101,12 +116,15 @@ def resolve_logo_slot(slot: LogoSlot) -> Path | None:
 class _SlotDraw(NamedTuple):
     """A pre-resolved header/footer slot.
 
-    The text has already had its markers replaced; ``font_size`` and
-    ``bold`` ride along so the drawing code never touches the model.
+    The text has already had its markers replaced; ``font_size``,
+    ``bold`` and ``color`` ride along so the drawing code never touches
+    the model.  ``color`` is a "#RRGGBB" string or None (default
+    black).
     """
     text: str
     font_size: int
     bold: bool
+    color: str | None = None
 
 
 class _LogoDraw(NamedTuple):
@@ -161,7 +179,12 @@ def _resolve_slot_row(
             resolved.append(None)
             continue
         resolved.append(
-            _SlotDraw(text=text, font_size=raw.font_size, bold=raw.bold)
+            _SlotDraw(
+                text=text,
+                font_size=raw.font_size,
+                bold=raw.bold,
+                color=getattr(raw, "color", None),
+            )
         )
     if not any(r is not None for r in resolved):
         return None
@@ -169,264 +192,7 @@ def _resolve_slot_row(
 
 
 # ---------------------------------------------------------------------------
-# FPDF subclass with header/footer hooks
-# ---------------------------------------------------------------------------
-
-class _LayoutPDF(FPDF):
-    """FPDF subclass that paints the configured header/footer rows.
-
-    The slot tuples are PRE-RESOLVED (markers already replaced by
-    concrete text) by :func:`export_layout_pdf`; this class never
-    touches the field resolver.
-
-    fpdf2 calls :meth:`header` at the start of every ``add_page()``
-    (after the cursor has been reset to the top-left margin, and
-    WITHOUT restoring it afterwards — both hooks therefore save and
-    restore the cursor) and :meth:`footer` when a page ends (on the
-    next ``add_page()`` or at ``output()``).  Both hooks fire once per
-    page regardless of configuration, so the counters come in pairs:
-
-    - ``_header_draws`` / ``_footer_draws`` — hook invocations.
-    - ``_header_visible_draws`` / ``_footer_visible_draws`` —
-      invocations that actually painted a row (0 when disabled/absent,
-      1 for a ``scope="first"`` header, every page otherwise).
-    - ``_header_last_texts`` / ``_footer_last_texts`` — the resolved
-      ``(left, center, right)`` texts most recently painted, for
-      exact-text introspection in tests.
-
-    ``header_font`` / ``body_font`` are the families
-    :func:`export_layout_pdf` resolved and registered for this document.
-    The class-level defaults keep direct construction (and any
-    ``header()``/``footer()`` call during ``__init__``) on the fpdf
-    built-in until they are assigned.
-    """
-
-    body_font = "Helvetica"
-    header_font = "Helvetica"
-
-    def __init__(
-        self,
-        *,
-        header_texts: tuple[_ResolvedSlot, _ResolvedSlot, _ResolvedSlot] | None,
-        footer_texts: tuple[_ResolvedSlot, _ResolvedSlot, _ResolvedSlot] | None,
-        header_scope: str,
-        page_config: PageConfig,
-    ) -> None:
-        # Counters exist before super().__init__() because fpdf may call
-        # header()/footer() during construction on some code paths.
-        self._header_draws = 0
-        self._footer_draws = 0
-        self._header_visible_draws = 0
-        self._footer_visible_draws = 0
-        self._header_last_texts: tuple[str | None, str | None, str | None] | None = None
-        self._footer_last_texts: tuple[str | None, str | None, str | None] | None = None
-        # Every image drawn by this PDF, in order.  Exposed so
-        # tests can count inline [Screenshot:N] draws without parsing the
-        # produced file; logo slots land here too.
-        self._image_draws: list[str] = []
-
-        self.header_texts = header_texts
-        self.footer_texts = footer_texts
-        self.header_scope = header_scope
-        self.header_texts_any = any(s is not None for s in (header_texts or ()))
-        self.footer_texts_any = any(s is not None for s in (footer_texts or ()))
-
-        margin_top, margin_right, margin_bottom, margin_left = (
-            page_config.effective_margins_mm()
-        )
-        self._margin_top_mm = margin_top
-        self._margin_right_mm = margin_right
-        self._margin_bottom_mm = margin_bottom
-        self._margin_left_mm = margin_left
-
-        # Optional background fills (None = no fill): the whole page,
-        # the body content area, and the header/footer bands, painted
-        # by _paint_backgrounds() at the start of every page.
-        self.page_background_color = page_config.page_background_color
-        self.header_background_color = page_config.header_background_color
-        self.footer_background_color = page_config.footer_background_color
-        self.body_background_color = page_config.body_background_color
-
-        # width_mm/height_mm already encode the orientation (derived from
-        # page_size + orientation), so a fixed "P" keeps the tuple as-is.
-        super().__init__(
-            orientation="P",
-            unit="mm",
-            format=(page_config.width_mm, page_config.height_mm),
-        )
-        self.set_margins(margin_left, margin_top, margin_right)
-        # Auto page breaks stop at the bottom margin; add_page() restarts
-        # each new page at the top margin.
-        self.set_auto_page_break(auto=True, margin=margin_bottom)
-
-    def image(self, *args, **kwargs):  # noqa: D102 (fpdf override)
-        """Record every drawn image path, then draw it.
-
-        Lets tests count inline screenshot draws via
-        :attr:`_image_draws` without touching fpdf internals.
-        """
-        if args:
-            self._image_draws.append(str(args[0]))
-        return super().image(*args, **kwargs)
-
-    def header(self) -> None:
-        self._header_draws += 1
-        # Every page's background fills paint here, before any content
-        # and before the header row (or its early returns) — fpdf fires
-        # header() at the start of every add_page().
-        self._paint_backgrounds()
-        if not self.header_texts_any:
-            return
-        if self.header_scope == "first" and self.page_no() > 1:
-            return
-        self._header_visible_draws += 1
-        # Logo slots carry no text; only TextSlots contribute here.
-        self._header_last_texts = tuple(
-            slot.text if isinstance(slot, _SlotDraw) else None
-            for slot in self.header_texts
-        )
-        self._draw_slot_row(
-            self.header_texts, y_center_mm=self._margin_top_mm / 2
-        )
-
-    def _paint_backgrounds(self) -> None:
-        """Fill the page, body area, and header/footer bands.
-
-        Called once per page from :meth:`header`.  Draw order is page →
-        body area → header band → footer band, so each later fill paints
-        over the earlier ones and the narrower bands win where they
-        overlap; the fill colour is reset to white afterwards so no
-        later rect (highlight, screenshot fill) can inherit it.  Rects
-        never move the fpdf cursor, so painting cannot shift content.
-        """
-        painted = False
-        page_rgb = _hex_to_rgb(self.page_background_color)
-        if page_rgb is not None:
-            self.set_fill_color(*page_rgb)
-            self.rect(0, 0, self.w, self.h, style="F")
-            painted = True
-        body_rgb = _hex_to_rgb(self.body_background_color)
-        if body_rgb is not None:
-            self.set_fill_color(*body_rgb)
-            self.rect(
-                self._margin_left_mm,
-                self._margin_top_mm,
-                self.w - self._margin_left_mm - self._margin_right_mm,
-                self.h - self._margin_top_mm - self._margin_bottom_mm,
-                style="F",
-            )
-            painted = True
-        header_rgb = _hex_to_rgb(self.header_background_color)
-        if header_rgb is not None:
-            self.set_fill_color(*header_rgb)
-            self.rect(0, 0, self.w, self._margin_top_mm, style="F")
-            painted = True
-        footer_rgb = _hex_to_rgb(self.footer_background_color)
-        if footer_rgb is not None:
-            self.set_fill_color(*footer_rgb)
-            self.rect(
-                0,
-                self.h - self._margin_bottom_mm,
-                self.w,
-                self._margin_bottom_mm,
-                style="F",
-            )
-            painted = True
-        if painted:
-            self.set_fill_color(255, 255, 255)
-
-    def footer(self) -> None:
-        self._footer_draws += 1
-        if not self.footer_texts_any:
-            return
-        self._footer_visible_draws += 1
-        self._footer_last_texts = tuple(
-            slot.text if isinstance(slot, _SlotDraw) else None
-            for slot in self.footer_texts
-        )
-        self._draw_slot_row(
-            self.footer_texts,
-            y_center_mm=self.h - self._margin_bottom_mm / 2,
-        )
-
-    def _draw_slot_row(
-        self,
-        slots: tuple[_ResolvedSlot, _ResolvedSlot, _ResolvedSlot],
-        *,
-        y_center_mm: float,
-    ) -> None:
-        """Draw the (left, center, right) slots as one aligned row.
-
-        All three slots share one full-usable-width cell band so their
-        anchors land exactly where the page geometry puts them: left
-        edge at ``margin_left``, centre at the page centre, right edge
-        at ``page_width - margin_right``.  (fpdf aligns text within the
-        cell, so a full-width cell with the right alignment IS the
-        intended "x = ..." anchor.)  The row is vertically centred on
-        *y_center_mm* — top margin /2 for headers, page bottom minus
-        bottom margin /2 for footers.
-
-        Slots may be :class:`_SlotDraw` (painted as text) or
-        :class:`_LogoDraw` (painted as an image by
-        :meth:`_draw_logo_slot`); both happen inside this row's cursor
-        save/restore: fpdf2 does not restore it after calling
-        ``header()``, so without this the body would start wherever the
-        header row ended.
-        """
-        usable_w = self.w - self._margin_left_mm - self._margin_right_mm
-        saved_x, saved_y = self.get_x(), self.get_y()
-        for slot, align in ((slots[0], "L"), (slots[1], "C"), (slots[2], "R")):
-            if slot is None:
-                continue
-            if isinstance(slot, _LogoDraw):
-                self._draw_logo_slot(slot, align=align, y_center_mm=y_center_mm)
-                continue
-            line_h_mm = slot.font_size * 0.352778  # pt → mm
-            # Only the family name changes (resolved header font);
-            # the bold modifier logic stays as-is.
-            self.set_font(self.header_font, "B" if slot.bold else "", slot.font_size)
-            self.set_xy(self._margin_left_mm, y_center_mm - line_h_mm / 2)
-            self.cell(usable_w, line_h_mm, slot.text, align=align)
-        self.set_xy(saved_x, saved_y)
-
-    def _draw_logo_slot(
-        self, slot: _LogoDraw, *, align: str, y_center_mm: float
-    ) -> None:
-        """Paint a resolved logo image centred on *y_center_mm*.
-
-        The natural pixel size is read by opening the image with PIL —
-        nothing more.  ``height_mm`` (width × img_h / img_w) positions
-        the y anchor; the drawn extent needs no explicit ``h=`` because
-        fpdf2 computes the other dimension from the given width while
-        preserving the aspect ratio (its documented "one explicit
-        dimension" rule — the very ratio used for ``height_mm``).
-
-        x anchors: ``margin_left`` for left, page centre for centre,
-        ``page_width - margin_right - width`` for right.  An unreadable
-        image is skipped silently — a logo must never fail the export.
-        """
-        from PIL import Image
-
-        try:
-            with Image.open(slot.path) as img:
-                img_w, img_h = img.size
-            if img_w <= 0 or img_h <= 0:
-                return
-            height_mm = slot.width_mm * (img_h / img_w)
-            if align == "L":
-                x = self._margin_left_mm
-            elif align == "R":
-                x = self.w - self._margin_right_mm - slot.width_mm
-            else:
-                x = (self.w - slot.width_mm) / 2
-            y = y_center_mm - height_mm / 2
-            self.image(str(slot.path), x=x, y=y, w=slot.width_mm)
-        except Exception:
-            return
-
-
-# ---------------------------------------------------------------------------
-# Validation helpers
+# Validation
 # ---------------------------------------------------------------------------
 
 def _validate_screenshots(
@@ -436,11 +202,7 @@ def _validate_screenshots(
 
     Missing files are collected and reported together; an existing but
     corrupt image raises through :func:`_image_dimensions`, whose
-    LayoutPDFExportError names the file ("not a valid image") — the
-    "Bug A" guarantee that every mapped screenshot is a usable image.
-    That check used to happen implicitly, because the pre-token pass
-    opened every mapped file while drawing; it now runs up front,
-    since screenshots only draw at ``[Screenshot:N]`` positions.
+    LayoutPDFExportError names the file ("not a valid image").
     """
     missing: list[str] = []
     existing: list[Path] = []
@@ -474,10 +236,12 @@ def _validate_text_encoding(
 ) -> None:
     """Raise LayoutPDFExportError if any user text contains non-latin-1 chars.
 
-    Built-in PDF fonts (Helvetica, etc.) only support latin-1 (0x00–0xFF).
-    Text outside this range would be silently replaced with ``?``, which
-    breaks consistency with Preview and XLSX.  Instead we fail early with
-    a clear message showing up to 3 offending examples.
+    Even though Qt can render any Unicode the system font supports, the
+    PDF exporter keeps the latin-1 policy for consistency with the XLSX
+    path and to fail early rather than silently substitute glyphs.  Text
+    outside this range would otherwise be silently replaced, which
+    breaks consistency with Preview and XLSX.  Instead we fail early
+    with a clear message showing up to 3 offending examples.
 
     *extra_texts* carries already-resolved header/footer slot strings
     (text, location) so page-chrome text obeys the same policy as the
@@ -512,7 +276,7 @@ def _validate_text_encoding(
             )
             for line in resolved_rec.lines:
                 for elem in line.elements:
-                    _check_text(elem.text, loc_rec)
+                    _check_text(elem.text, f'{loc_rec}')
 
     if examples:
         joined = "\n".join(examples)
@@ -527,19 +291,11 @@ def _validate_text_encoding(
         )
 
 
-# ---------------------------------------------------------------------------
-# Image helpers (kept local to this exporter)
-# These are duplicated rather than shared so each module stays
-# self-contained with no cross-module coupling.
-# ---------------------------------------------------------------------------
-
 def _image_dimensions(path: Path) -> tuple[int, int]:
     """Return (width, height) in pixels of an image file.
 
     Raises LayoutPDFExportError for unreadable/corrupt images — the
-    exporter's contract is to never leak raw PIL errors to callers
-    (a leaked UnidentifiedImageError would otherwise escape every
-    handler and die silently in the Qt slot).
+    exporter's contract is to never leak raw PIL errors to callers.
     """
     from PIL import Image
 
@@ -553,111 +309,36 @@ def _image_dimensions(path: Path) -> tuple[int, int]:
 
 
 # ---------------------------------------------------------------------------
-# Element rendering
+# Markup helpers
 # ---------------------------------------------------------------------------
 
-# A "#RRGGBB" string, the only colour form the exporter accepts.
-# Named colours and 3-digit hex are deliberately not
-# parsed — anything else falls back to black / no highlight.
 _HEX6_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
-def _hex_to_rgb(value) -> tuple[int, int, int] | None:
-    """Parse "#RRGGBB" into an (r, g, b) int triple; None when invalid."""
-    if not isinstance(value, str) or _HEX6_RE.match(value) is None:
-        return None
-    return (int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16))
+def _valid_hex(value) -> str | None:
+    """Return *value* when it is a "#RRGGBB" string, else None.
 
-
-def _apply_style(pdf, style, page_config) -> None:
-    """Apply an ElementStyle to the PDF context.
-
-    The font family is the body font
-    :func:`export_layout_pdf` resolved and registered on *pdf*
-    (``PageConfig.body_font`` when it could be embedded, Helvetica
-    otherwise); *page_config* only covers direct calls with a bare
-    FPDF.  The default size is 10 pt.  The foreground colour is set
-    from ``style.color`` when it is a valid "#RRGGBB" and reset to
-    black otherwise — the reset is what keeps an uncoloured run from
-    inheriting the previous one.
+    Only the six-digit form is accepted — named colours and 3-digit
+    hex are deliberately not parsed.  Shared policy with the preview
+    widget (duplicated rather than imported so each module stays
+    self-contained).
     """
-    family = getattr(pdf, "body_font", None) or getattr(
-        page_config, "body_font", "Helvetica"
-    )
-    size = 10
-
-    if style is not None:
-        if style.font_size is not None:
-            size = style.font_size
-
-        weight = "B" if style.bold else ""
-        if style.italic:
-            # fpdf2 uses "BI" for bold-italic
-            weight = f"{weight}I".strip() or "I"
-        pdf.set_font(family, weight, size)
-
-        rgb = _hex_to_rgb(getattr(style, "color", None))
-        if rgb is None:
-            pdf.set_text_color(0, 0, 0)
-        else:
-            pdf.set_text_color(*rgb)
-    else:
-        pdf.set_font(family, "", size)
-        pdf.set_text_color(0, 0, 0)
+    if isinstance(value, str) and _HEX6_RE.match(value) is not None:
+        return value
+    return None
 
 
-def _style_runs(line) -> list[tuple[str, object]]:
-    """Group a ResolvedLine's elements into same-style runs.
-
-    Consecutive elements sharing the same ``(bold, italic, color,
-    highlight_color)`` stamp become one ``(text, style)`` run — the
-    colour fields are part of the key so a run never merges across
-    a colour boundary.  Within a run the last non-None style wins
-    (mirroring the line's dominant-style rule at run granularity).
-    An unstyled line yields a single run.
-    """
-    def key(style) -> tuple:
-        if style is None:
-            return (False, False, None, None)
-
-        def colour(value):
-            return value if _hex_to_rgb(value) is not None else None
-
-        return (
-            bool(style.bold),
-            bool(style.italic),
-            colour(getattr(style, "color", None)),
-            colour(getattr(style, "highlight_color", None)),
-        )
-
-    runs: list[tuple[str, object]] = []
-    for elem in line.elements:
-        flags = key(elem.style)
-        if runs:
-            prev_text, prev_style = runs[-1]
-            if key(prev_style) == flags:
-                runs[-1] = (
-                    prev_text + elem.text,
-                    elem.style if elem.style is not None else prev_style,
-                )
-                continue
-        runs.append((elem.text, elem.style))
-    return runs or [("", None)]
-
-
-def _split_screenshot_segments(line) -> list[tuple[str, object]]:
-    """Split a resolved line into text/screenshot segments.
+def _split_screenshot_segments(line: ResolvedLine) -> list[tuple[str, object]]:
+    """Split a resolved line into renderable segments.
 
     Returns ``("text", ResolvedLine)`` and ``("screenshot",
-    ResolvedElement)`` items in order; a line without screenshot
-    elements yields exactly one text segment.  Duplicated from the
-    preview widget rather than shared, matching this exporter's
-    self-contained-helpers convention.
+    ResolvedElement)`` items in order.  A line with no screenshot
+    elements yields exactly one text segment.
     """
     segments: list[tuple[str, object]] = []
     text_elems = []
     for elem in line.elements:
-        if getattr(elem, "kind", "text") == "screenshot":
+        if elem.kind == "screenshot":
             if text_elems:
                 segments.append(("text", ResolvedLine(elements=text_elems)))
                 text_elems = []
@@ -669,759 +350,1028 @@ def _split_screenshot_segments(line) -> list[tuple[str, object]]:
     return segments
 
 
-def _render_resolved_line(
-    pdf,
-    line,
-    usable_w: float,
-    page_config,
-    recording=None,
-    screenshot_config=None,
-) -> None:
-    """Render a ResolvedLine, expanding any inline [Screenshot:N].
+def _dominant_style(line: ResolvedLine):
+    """The last element's style on *line* (the preview's dominant style)."""
+    last_style = None
+    for elem in line.elements:
+        if elem.style is not None:
+            last_style = elem.style
+    return last_style
 
-    A line containing screenshot elements is split into text
-    runs and screenshot blocks; the text runs render as before and each
-    screenshot block lays out images from *recording*'s
-    ``screenshot_paths``.  Both context arguments are optional — header
-    lines pass none, and a screenshot block without them is skipped.
+
+def _line_spans(line: ResolvedLine) -> str:
+    """Rich-text spans for *line* — bold, italic and foreground colour.
+
+    Backgrounds, highlights and page colours are intentionally dropped
+    (base-layout pass): the exporter emits white background and black
+    text only.  When ANY element carries bold/italic/colour, each
+    element is escaped and wrapped in its own tags; a line with no
+    styled element is plain escaped text — where Qt's HTML parser would
+    collapse whitespace, runs of 2+ spaces are pinned with ``&nbsp;`` so
+    the literal spacing the preview's plain path shows survives into the
+    PDF.
     """
-    segments = _split_screenshot_segments(line)
-    if len(segments) == 1 and segments[0][0] == "text":
-        _render_text_line(pdf, segments[0][1], usable_w, page_config)
-        return
-    for kind, payload in segments:
-        if kind == "text":
-            _render_text_line(pdf, payload, usable_w, page_config)
-        else:
-            _render_screenshot_block(
-                pdf, payload, usable_w, page_config, recording, screenshot_config,
-            )
-
-
-def _render_text_line(
-    pdf,
-    line,
-    usable_w: float,
-    page_config,
-) -> None:
-    """Render a text-only ResolvedLine (concatenated text) as a cell.
-
-    Assumes text has already been validated for latin-1 compatibility
-    by :func:`_validate_text_encoding`.
-
-    Elements carry per-element bold/italic styles.  A line
-    whose runs share one style (the common case, including all plain
-    lines) draws as a single ``multi_cell`` with that font.  A
-    mixed-style line draws its runs INLINE on one row via
-    measured ``cell`` calls, switching the fpdf font style per run
-    (``_apply_style`` resets to the layout default for unstyled runs).
-    The per-run wrap is a row-level approximation: an over-long run
-    moves to the next row whole rather than splitting mid-run.
-    Each run is drawn by :func:`_draw_element_with_style`,
-    which also paints the ``highlight_color`` rect behind the run and
-    sets the ``color`` foreground.
-    """
-    runs = _style_runs(line)
-    line_h_mm = 5
-    if len(runs) == 1:
-        text, style = runs[0]
-        _draw_element_with_style(
-            pdf, text, style, pdf.l_margin, pdf.get_y(), line_h_mm,
-            page_config, width_mm=usable_w, wrap=True,
+    styled = [
+        e for e in line.elements
+        if e.style is not None and (
+            e.style.bold or e.style.italic
+            or _valid_hex(getattr(e.style, "color", None))
         )
-        return
-
-    max_x = pdf.l_margin + usable_w
-    x = pdf.l_margin
-    y = pdf.get_y()
-    for text, style in runs:
-        if not text:
-            continue
-        # The font must be current before the run can be measured.
-        _apply_style(pdf, style, page_config)
-        run_w = pdf.get_string_width(text)
-        if x + run_w > max_x and x > pdf.l_margin:
-            x = pdf.l_margin
-            y += line_h_mm
-        _draw_element_with_style(
-            pdf, text, style, x, y, line_h_mm, page_config, width_mm=run_w,
-        )
-        x += run_w
-    pdf.set_xy(pdf.l_margin, y + line_h_mm)
-    pdf.set_text_color(0, 0, 0)
+    ]
+    if not styled:
+        plain = escape("".join(e.text for e in line.elements))
+        return plain.replace("  ", " &nbsp;")
+    parts: list[str] = []
+    for elem in line.elements:
+        frag = escape(elem.text)
+        if elem.style is not None:
+            if elem.style.bold:
+                frag = f"<b>{frag}</b>"
+            if elem.style.italic:
+                frag = f"<i>{frag}</i>"
+            fg = _valid_hex(getattr(elem.style, "color", None))
+            if fg:
+                frag = f'<span style="color:{fg};">{frag}</span>'
+        parts.append(frag)
+    return "".join(parts)
 
 
-def _draw_highlight_rect(
-    pdf,
-    x: float,
-    y: float,
-    width_mm: float,
-    height_mm: float,
-    highlight_color,
-) -> bool:
-    """Paint a filled rect behind a run.
+# Physical mapping at the 96 DPI the Preview and this exporter share.
+_DPI = 96
+_MM_PER_INCH = 25.4
+_MM_TO_PX = _DPI / _MM_PER_INCH
 
-    The cursor is saved and restored around the draw, so the rect can
-    never shift the drawing position.  An invalid colour or a
-    non-positive size draws nothing and returns False.
+
+def usable_width_px(page_config: PageConfig) -> int:
+    """Text-column width in pixels: page width minus left/right margins.
+
+    Qt honours ``QTextDocument.setTextWidth`` (not CSS ``width``), so this
+    value is what actually bounds the rendered text and images to the
+    page margins.  Converted at the exporter's 96 DPI.
     """
-    rgb = _hex_to_rgb(highlight_color)
-    if rgb is None or width_mm <= 0 or height_mm <= 0:
-        return False
-    saved_x, saved_y = pdf.get_x(), pdf.get_y()
-    pdf.set_fill_color(*rgb)
-    pdf.rect(x, y, width_mm, height_mm, style="F")
-    pdf.set_xy(saved_x, saved_y)
-    return True
+    mt, mr, mb, ml = page_config.effective_margins_mm()
+    usable_mm = page_config.width_mm - ml - mr
+    return int(usable_mm * _DPI / _MM_PER_INCH)
 
 
-def _draw_element_with_style(
-    pdf,
-    text: str,
-    style,
-    x: float,
-    y: float,
-    line_h_mm: float,
-    page_config,
-    *,
-    width_mm: float,
-    wrap: bool = False,
-) -> None:
-    """Draw one run at (x, y): foreground colour, then highlight, then text.
+def usable_height_px(page_config: PageConfig) -> int:
+    """Printable height in pixels: page height minus top/bottom margins.
 
-    Order matters: the font/foreground is applied first so
-    the run can be measured, the highlight rect is painted behind the
-    measured width, the cursor is put back to (x, y), and only then is
-    the text written — the rect is therefore always behind the text and
-    never moves it.  ``wrap`` draws through ``multi_cell`` (the
-    plain-line path); otherwise an inline ``cell`` of *width_mm* is
-    used.  The text colour is reset to black once the run is on the
-    page, so no later run can inherit it.
+    Paired with :func:`usable_width_px` this is the box the document is
+    paginated against (``QTextDocument.setPageSize``).  A finite page
+    size is what keeps ``QTextDocument.print()`` on its paginated path:
+    the fallback path clones the document, injects its own 2 cm
+    root-frame margins and prints a page number on every page — the
+    huge double borders.
     """
-    _apply_style(pdf, style, page_config)
-    highlight = (
-        getattr(style, "highlight_color", None) if style is not None else None
-    )
-    if highlight is not None:
-        # Tight to the measured text; a wrapping run is capped at the
-        # line width (its later lines stay unhighlighted).
-        rect_w = min(pdf.get_string_width(text), width_mm)
-        _draw_highlight_rect(pdf, x, y, rect_w, line_h_mm, highlight)
-    pdf.set_xy(x, y)
-    if wrap:
-        pdf.multi_cell(width_mm, line_h_mm, text, new_x="LMARGIN", new_y="NEXT")
-    else:
-        pdf.cell(width_mm, line_h_mm, text)
-    pdf.set_text_color(0, 0, 0)
+    mt, mr, mb, ml = page_config.effective_margins_mm()
+    usable_mm = page_config.height_mm - mt - mb
+    return int(usable_mm * _DPI / _MM_PER_INCH)
 
 
-_PX_TO_MM = 0.264583  # px -> mm at 96 DPI
-_PDF_SHOT_GRID_COLUMNS = 3  # ScreenshotConfig carries no photos_per_row
+_FONT_FILE_SUFFIXES = {".ttf", ".otf", ".ttc"}
 
 
-def _shot_spacing_mm(screenshot_config) -> float:
-    """Configured inter-image gap in mm (L15.9.3)."""
-    return screenshot_config.spacing_px * 25.4 / 96.0
+def _load_font(value: str | None) -> str:
+    """Return a Qt-usable font family, registering a font FILE if given.
 
-
-def _shot_block_x(
-    screenshot_config, margin_left: float, usable_w: float, block_w: float,
-) -> float:
-    """Left edge of a screenshot block per the configured alignment."""
-    align = getattr(screenshot_config, "align", "left")
-    if align == "center":
-        return margin_left + (usable_w - block_w) / 2.0
-    if align == "right":
-        return margin_left + usable_w - block_w
-    return margin_left
-
-
-def _draw_shot_background(
-    pdf, screenshot_config, x: float, y: float, img_w: float, img_h: float,
-) -> None:
-    """Fill the image's bounding box behind it when a colour is set.
-
-    The rect grows by half the border width on every side so the fill
-    reaches behind the centred stroke as well; the fill colour is
-    reset to white afterwards so no later rect can inherit it.  A
-    ``None``/invalid ``background_color`` draws nothing.
+    A configured font is normally an installed family name (it comes from
+    a font combo box), which Qt matches directly.  When it is instead a
+    path to a ``.ttf``/``.otf``/``.ttc`` file, the file is registered with
+    the application font database and its real family name is returned so
+    ``QFont``/CSS can reference it.  ``None`` falls back to Helvetica.
     """
-    rgb = _hex_to_rgb(getattr(screenshot_config, "background_color", None))
-    if rgb is None:
-        return
-    grow = screenshot_config.border_width_px * 25.4 / 96.0 / 2.0
-    pdf.set_fill_color(*rgb)
-    pdf.rect(x - grow, y - grow, img_w + 2 * grow, img_h + 2 * grow, style="F")
-    pdf.set_fill_color(255, 255, 255)
+    if not value:
+        return "Helvetica"
+    path = Path(value)
+    if path.suffix.lower() in _FONT_FILE_SUFFIXES and path.is_file():
+        from PySide6.QtGui import QFontDatabase
+
+        font_id = QFontDatabase.addApplicationFont(str(path))
+        families = QFontDatabase.applicationFontFamilies(font_id)
+        if families:
+            return families[0]
+    return value
+
+# Preview visual constants (kept identical so the PDF matches).
+_CHROME_TEXT_COLOR = "#374151"
+_SCREENSHOT_PLACEHOLDER_COLOR = "#9CA3AF"
+# Placeholder cell content for a missing screenshot (no size, no gap).
+_PLACEHOLDER_HTML = (
+    f'<span style="color:{_SCREENSHOT_PLACEHOLDER_COLOR};">no screenshot</span>'
+)
+_SCREENSHOT_GRID_COLUMNS = 3
+_BODY_FONT_SIZE_PT = 10
+_HEADER_FONT_SIZE_PT = 13
+# Slack so a full row of inline images can never reach (and wrap at)
+# the exact text-column edge: rows are sized to usable width minus this.
+_ROW_SAFETY_PX = 10
 
 
-def _draw_shot_border(
-    pdf, screenshot_config, x: float, y: float, img_w: float, img_h: float,
-) -> None:
-    """Stroke a rectangle behind one image when a border is configured.
-
-    fpdf2 cannot draw rounded rectangles, so ``corner_radius_px`` is
-    ignored here — the PDF always draws a square rect.
-    """
-    border_mm = screenshot_config.border_width_px * 25.4 / 96.0
-    if border_mm <= 0:
-        return
-    rgb = _hex_to_rgb(screenshot_config.border_color) or (204, 204, 204)
-    pdf.set_draw_color(*rgb)
-    pdf.set_line_width(border_mm)
-    pdf.rect(x, y, img_w, img_h, style="D")
-    # Leave the default draw state for anything that follows.
-    pdf.set_draw_color(0, 0, 0)
-    pdf.set_line_width(0.2)
+def _esc(text: str) -> str:
+    return escape(text)
 
 
-def _render_screenshot_block(
-    pdf,
+def _screenshot_rows_html(
     elem,
-    usable_w: float,
-    page_config,
-    recording,
-    screenshot_config,
-) -> None:
-    """Draw an inline [Screenshot:N] block.
+    screenshot_paths: list[str],
+    config: ScreenshotConfig,
+    content_w_px: int,
+) -> str:
+    """HTML for one inline [Screenshot:N] block.
 
-    Lays out up to N of *recording*'s screenshot paths in the same
-    row/grid the preview uses, scaled from
-    :class:`ScreenshotConfig`'s pixel sizes (converted to mm at 96 DPI)
-    with the aspect ratio preserved.  Fewer paths than N draw only what
-    exists (missing ones are silently skipped, with no placeholder
-    text); zero paths skip the block entirely without advancing the
-    cursor.  The cursor is restored to the left margin after the block.
+    Qt's rich-text engine does NOT honour CSS ``max-width``,
+    ``height: auto`` or floats — an ``<img>`` given only a width renders
+    at its natural (often huge) height and overlaps the surrounding
+    text.  So the exact rendered size of every image is computed here in
+    Python: the real pixel dimensions are read with PIL, then scaled by
+    a single factor that fits the image inside BOTH an even share of the
+    usable width (minus a safety margin, minus the configured spacing)
+    and the configured ``max_height_px``.  Both ``width`` and ``height``
+    are written as explicit integers, so Qt can never fall back to the
+    natural size.
 
-    L15.9.3: the gap between images comes from ``spacing_px``, a
-    ``border_width_px > 0`` strokes a rectangle behind every image, and
-    ``align`` shifts the whole block within the content column.  fpdf2
-    cannot draw rounded rectangles, so ``corner_radius_px`` falls back
-    to a square rect here.
+    Each row is wrapped in a strict borderless table
+    (``width="100%" cellspacing="0" cellpadding="0" border="0"``) with
+    one centred cell per image: inline flow wrapped the third image of
+    a row onto a new line, while the table's fixed cell grid keeps the
+    whole row on one line.  The cell width is an even percentage share
+    of the row and ``_ROW_SAFETY_PX`` keeps the sized images small
+    enough that cell padding can never push the row past the text
+    column; ``spacing_px`` is subtracted from the share, so the gap
+    between neighbours falls out of the centred cells themselves.
     """
-    if recording is None or screenshot_config is None:
-        return
     n = int(elem.content)
     if n <= 0:
-        return
+        return ""
+    paths = list(screenshot_paths)[:n]
+    cells: list[str | None] = list(paths)
+    cells.extend([""] * (n - len(cells)))  # "" marks a placeholder
+    if not cells:
+        return ""
 
-    existing = [
-        p for p in list(recording.screenshot_paths)[:n] if Path(p).is_file()
-    ]
-    if not existing:
-        return
+    grid_cols = getattr(config, "photos_per_row", _SCREENSHOT_GRID_COLUMNS)
+    cols = grid_cols if config.layout == "grid" else len(cells)
+    cols = max(1, min(cols, len(cells)))
+    # One image's slot: an even share of the usable width (minus the
+    # wrap-safety margin, minus the configured spacing — spacing_px == 0
+    # lets images touch), capped by the configured height.  A single
+    # scale factor preserves aspect ratio so the exact integer
+    # width/height below never distort.
+    spacing = max(0, config.spacing_px)
+    safe_usable_w = content_w_px - _ROW_SAFETY_PX
+    max_col_w = (safe_usable_w / cols) - spacing
+    max_h = max(1, config.max_height_px)
 
-    max_w_mm = max(1.0, screenshot_config.max_width_px * _PX_TO_MM)
-    max_h_mm = max(1.0, screenshot_config.max_height_px * _PX_TO_MM)
-    spacing_mm = _shot_spacing_mm(screenshot_config)
-    cols = (
-        _PDF_SHOT_GRID_COLUMNS
-        if screenshot_config.layout == "grid"
-        else len(existing)
-    )
-    cols = max(1, min(cols, len(existing)))
-    cell_w = min(
-        max_w_mm,
-        (usable_w - spacing_mm * (cols - 1)) / cols,
-    )
+    def _img(path: str | None) -> str:
+        if not path:
+            return _PLACEHOLDER_HTML
+        try:
+            orig_w, orig_h = _image_dimensions(Path(path))
+        except Exception:
+            return _PLACEHOLDER_HTML
+        if orig_w <= 0 or orig_h <= 0:
+            return _PLACEHOLDER_HTML
+        scale = min(max_col_w / orig_w, max_h / orig_h)
+        new_w = max(1, int(orig_w * scale))
+        new_h = max(1, int(orig_h * scale))
+        from PySide6.QtCore import QUrl
+        url = QUrl.fromLocalFile(str(path)).toString()
+        # Explicit width/height (integers, never "auto"); the row's
+        # spacing comes from the centred cell share, not a margin.
+        return f'<img src="{url}" width="{new_w}" height="{new_h}">'
 
-    margin_top, margin_right, margin_bottom, margin_left = (
-        page_config.effective_margins_mm()
-    )
-    page_h = page_config.height_mm
-    bottom_limit = page_h - margin_bottom
-
-    saved_x, saved_y = pdf.get_x(), pdf.get_y()
-    final_y = saved_y
-    for row_start in range(0, len(existing), cols):
-        chunk = existing[row_start:row_start + cols]
-        sizes: list[tuple[str, float, float]] = []
-        for path in chunk:
-            try:
-                img_w, img_h = _image_dimensions(Path(path))
-            except LayoutPDFExportError:
-                continue  # unreadable image never fails the export
-            scale = min(cell_w / img_w, max_h_mm / img_h, 1.0) \
-                if img_w > 0 and img_h > 0 else 1.0
-            sizes.append((path, img_w * scale, img_h * scale))
-        if not sizes:
-            continue
-
-        row_h = max(sh for _, _, sh in sizes)
-        if pdf.get_y() + row_h + spacing_mm > bottom_limit:
-            pdf.add_page()
-        y = pdf.get_y()
-        # The row occupies its full cell width for alignment purposes.
-        block_w = len(sizes) * cell_w + (len(sizes) - 1) * spacing_mm
-        origin_x = _shot_block_x(screenshot_config, margin_left, usable_w, block_w)
-        for col, (path, sw, sh) in enumerate(sizes):
-            x = origin_x + col * (cell_w + spacing_mm)
-            _draw_shot_background(pdf, screenshot_config, x, y, sw, sh)
-            _draw_shot_border(pdf, screenshot_config, x, y, sw, sh)
-            pdf.image(path, x=x, y=y, w=sw)
-        final_y = y + row_h + spacing_mm
-        pdf.set_y(final_y)
-
-    # Restore the cursor to the left margin below the block so any text
-    # that follows starts where a normal line would.
-    pdf.set_xy(margin_left, final_y if final_y > saved_y else saved_y)
+    rows_html: list[str] = []
+    for start in range(0, len(cells), cols):
+        chunk = cells[start:start + cols]
+        # Percentage width per cell: an even share that fills the row
+        # (33% each for the default 3-up grid).
+        pct = max(1, 100 // len(chunk))
+        tds = "".join(
+            f'<td width="{pct}%" align="center">{_img(p)}</td>'
+            for p in chunk
+        )
+        rows_html.append(
+            '<table width="100%" cellspacing="0" cellpadding="0" '
+            'border="0" style="margin-top:8px;">'
+            f"<tr>{tds}</tr></table>"
+        )
+    return "".join(rows_html)
 
 
-# ---------------------------------------------------------------------------
-# Font resolution
-# ---------------------------------------------------------------------------
+def build_document_html(
+    document: ResolvedExportDocument,
+    *,
+    screenshot_paths_by_recording: dict[str, list[str]] | None = None,
+) -> str:
+    """Build the full-document HTML that both the Preview and PDF render.
 
-# family name → (ttf path, family) or None.  Resolved AND unresolved
-# lookups are cached so repeated exports in one session do not re-scan
-# the font directories.
-_FONT_CACHE: dict[str, tuple[Path, str] | None] = {}
+    This is the single source of visual truth: it reproduces the target
+    preview's output (bold 13 pt section titles, per-element spans,
+    separators, screenshot rows) as inline-styled HTML.  Page chrome
+    (header/footer bands and slot text) is NOT in this markup — a
+    QTextDocument can only emit a band once in the flow, so
+    :func:`export_layout_pdf` paints chrome per page with a QPainter.
+    Body backgrounds, highlights and page colours stay out of the
+    markup too: the page is white and the text black unless the painter
+    fills the page background.
 
+    Two invariants keep the render inside the page margins:
 
-def _font_search_dirs() -> tuple[tuple[Path, bool], ...]:
-    """(directory, recursive) pairs scanned for font files on this OS.
-
-    Windows is searched per-user FIRST: fonts installed "for me only"
-    live under ``%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts`` while the
-    system-wide collection sits under ``%WINDIR%\\Fonts``, so a
-    per-user install shadows the system copy of the same family.  A
-    missing directory — or an unset ``LOCALAPPDATA`` — is skipped
-    silently.  macOS splits its fonts between ``/Library/Fonts``
-    (admin-installed) and ``/System/Library/Fonts`` (system), both
-    walked recursively to catch subdirectories; Linux distributions
-    install under ``/usr/share/fonts`` in per-package trees, also
-    recursive.
+    * the ``<head>`` style block declares the configured families (Qt
+      honours ``body``/``h2`` selectors), and the ``<body>`` element
+      additionally pins the body family inline; and
+    * the document carries NO explicit width — the exporter constrains
+      the text column with ``QTextDocument.setTextWidth`` against the
+      computed usable pixel width, which is what actually makes Qt wrap
+      text and flow images inside the margins.
     """
-    if sys.platform == "win32":
-        windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
-        localappdata = os.environ.get("LOCALAPPDATA")
-        dirs: list[tuple[Path, bool]] = []
-        if localappdata:
-            dirs.append(
-                (Path(localappdata) / "Microsoft" / "Windows" / "Fonts", False)
+    page_config: PageConfig = document.layout.page_config
+    screenshot_config: ScreenshotConfig = document.layout.screenshot_config
+    body_font = page_config.body_font or "Helvetica"
+    header_font = page_config.header_font or body_font
+    content_w_px = usable_width_px(page_config)
+
+    body: list[str] = []
+
+    for section_idx, section in enumerate(document.show_sections):
+        # Separator between sections.  ``document.separator`` acts as an
+        # on/off flag only — the character content never reaches the
+        # markup.  Multiplying a character (sep * 80) overflowed or
+        # wrapped whenever the font changed, so the rule is now a plain
+        # <hr> that always draws as one unbreakable line, like the
+        # Preview's grey divider.
+        if section_idx > 0 and document.separator:
+            body.append(
+                '<hr style="border: 0; border-top: 1px solid #999999; '
+                'margin: 10px 0; page-break-inside: avoid;">'
             )
-        dirs.append((windir / "Fonts", False))
-        return tuple(dirs)
-    if sys.platform == "darwin":
-        return (
-            (Path("/Library/Fonts"), True),
-            (Path("/System/Library/Fonts"), True),
-        )
-    return ((Path("/usr/share/fonts"), True),)
 
-
-def _read_tt_names(path: Path) -> tuple[str | None, str | None]:
-    """``(family, subfamily)`` from *path*'s name table via fontTools.
-
-    Family prefers name ID 16 (typographic family) then 1 (legacy);
-    subfamily is name ID 2.  Any parse failure yields ``(None, None)``.
-    """
-    font = None
-    try:
-        font = _TTFont(str(path), lazy=True)
-        name_table = font["name"]
-        family = name_table.getDebugName(16) or name_table.getDebugName(1)
-        subfamily = name_table.getDebugName(2)
-        return (str(family) if family else None,
-                str(subfamily) if subfamily else None)
-    except Exception:
-        return None, None
-    finally:
-        if font is not None:
-            try:
-                font.close()
-            except Exception:
-                pass
-
-
-def _match_ttc_subfont(path: Path, family: str) -> int | None:
-    """Index of the subfont in collection *path* matching *family*.
-
-    A subfont matches when its name-table family (ID 16, falling back
-    to ID 1) equals *family* case-insensitively — the ``Regular``
-    subfamily preferred when several faces share the family, the same
-    rule :func:`_match_family` applies across files — or when the
-    Windows "Family Subfamily" composite ``"{family} {subfamily}"``
-    equals it, which is how ``"Yu Gothic Medium"`` reaches the
-    ``"Yu Gothic"``/``"Medium"`` subfont of ``YuGothM.ttc`` (likewise
-    Semibold, Bold, Light, Regular, Italic, Bold Italic, and any other
-    subfamily — the composite rule is generic, not a hardcoded list).
-
-    Requires fontTools' ``TTCollection``; any parse failure returns
-    ``None`` (the caller moves on to the next file).
-    """
-    if _TTCollection is None:
-        return None
-    target = family.lower()
-    collection = None
-    try:
-        collection = _TTCollection(str(path), lazy=True)
-        family_first: int | None = None
-        composite_first: int | None = None
-        for index, font in enumerate(collection.fonts):
-            name_table = font["name"]
-            name_family = (
-                name_table.getDebugName(16) or name_table.getDebugName(1)
+        # Show header lines: the last one is the section title and is
+        # forced bold at 13 pt (the preview builds its header fonts at
+        # fallback_size=13 and setBold(True) on the last line).  A <div>
+        # carries the weight explicitly so nothing in the <head> style
+        # block or an inherited paragraph format can override it.
+        # Plain white background, black text.  ``page-break-after:
+        # avoid`` asks Qt to keep the header with the block after it —
+        # Qt ignores the value, so the measurement pass below actually
+        # enforces it (see _avoid_straddle_breaks).
+        last_header_idx = len(section.header_lines) - 1
+        for line_idx, line in enumerate(section.header_lines):
+            spans = _line_spans(line)
+            bold_css = "font-weight:bold;" if line_idx == last_header_idx else ""
+            body.append(
+                f'<div style="margin:0; padding:0; '
+                f'page-break-after: avoid; '
+                f'font-family:&quot;{_esc(header_font)}&quot;; '
+                f'{bold_css}'
+                f'font-size:{_HEADER_FONT_SIZE_PT}pt; color:#000000;">'
+                f"{spans}</div>"
             )
-            if not name_family:
-                continue
-            subfamily = str(name_table.getDebugName(2) or "")
-            if str(name_family).lower() == target:
-                if subfamily.lower() == "regular":
-                    return index
-                if family_first is None:
-                    family_first = index
-            elif f"{name_family} {subfamily}".strip().lower() == target:
-                if composite_first is None:
-                    composite_first = index
-        return family_first if family_first is not None else composite_first
-    except Exception:
-        return None
-    finally:
-        if collection is not None:
-            for font in getattr(collection, "fonts", []):
-                try:
-                    font.close()
-                except Exception:
-                    pass
 
-
-def _match_family(files: list[Path], family: str) -> Path | None:
-    """The best ``*.ttf`` among *files* for *family*.
-
-    With fontTools available the internal name table is authoritative:
-    the first file whose family matches case-insensitively wins, with a
-    ``Regular`` subfamily preferred when several faces share the family
-    (so an embedded bold file is not mistaken for the regular face).
-    Without fontTools the filename heuristic runs — three passes, in
-    order: exact ``{family}.ttf``, exact ``{family with spaces
-    removed}.ttf``, then the ``{family}*`` glob prefix.  Documented
-    limitation: a heuristic match trusts the filename, so abbreviated
-    vendor names (Windows' ``cour.ttf`` for "Courier New") only hit via
-    the prefix pass.
-    """
-    target = family.lower()
-    if _TTFont is not None:
-        first = None
-        for path in files:
-            internal, subfamily = _read_tt_names(path)
-            if internal is None or internal.lower() != target:
-                continue
-            if (subfamily or "").lower() == "regular":
-                return path
-            if first is None:
-                first = path
-        return first
-
-    tight = target.replace(" ", "")
-    for path in files:
-        if path.stem.lower() == target:
-            return path
-    for path in files:
-        if path.stem.lower() == tight:
-            return path
-    for path in files:
-        if path.stem.lower().startswith(target):
-            return path
-    return None
-
-
-_INSTANCE_DIR: Path | None = None
-
-
-def _instance_dir() -> Path:
-    """Lazily-created session temp dir holding instanced variable fonts.
-
-    The static ``.ttf`` files written here outlive a single export (the
-    resolver caches their paths), so they live for the whole process.
-    """
-    global _INSTANCE_DIR
-    if _INSTANCE_DIR is None:
-        _INSTANCE_DIR = Path(tempfile.mkdtemp(prefix="bcm-varfont-"))
-    return _INSTANCE_DIR
-
-
-def _read_variable_info(
-    path: Path,
-) -> tuple[str, str, dict[str, dict[str, float]], dict[str, float]] | None:
-    """Inspect a variable font (``fvar`` table) for name-based matching.
-
-    Returns ``(base_family, subfamily, named_instances,
-    default_coords)``: ``base_family`` is name-ID 16 falling back to 1
-    (e.g. ``"Manrope"`` or ``"Google Sans"`` — neither file lists the
-    weight in its base family); ``subfamily`` is name-ID 2 (e.g.
-    ``"Italic"`` on the Google Sans italic file, which shares the
-    ``"Google Sans"`` base family and must not win a bare-family
-    match); ``named_instances`` maps each ``fvar`` instance name (from
-    the name table) to its full axis coordinates (e.g. ``"Medium"`` →
-    ``{"wght": 500, ...}``); ``default_coords`` is every axis'
-    ``defaultValue`` (the values fpdf2 would embed unchanged).
-
-    Returns ``None`` for a static font (no ``fvar``) or when the file
-    cannot be parsed.  Requires fontTools.
-    """
-    if _TTFont is None:
-        return None
-    font = None
-    try:
-        font = _TTFont(str(path), lazy=True)
-        if "fvar" not in font:
-            return None
-        name_table = font["name"]
-        base = name_table.getDebugName(16) or name_table.getDebugName(1)
-        if not base:
-            return None
-        subfamily = str(name_table.getDebugName(2) or "")
-        fvar = font["fvar"]
-        default_coords = {a.axisTag: a.defaultValue for a in fvar.axes}
-        instances: dict[str, dict[str, float]] = {}
-        for inst in fvar.instances:
-            inst_name = name_table.getDebugName(inst.subfamilyNameID)
-            if inst_name:
-                instances[str(inst_name)] = dict(inst.coordinates)
-        return str(base), subfamily, instances, default_coords
-    except Exception:
-        return None
-    finally:
-        if font is not None:
-            try:
-                font.close()
-            except Exception:
-                pass
-
-
-def _instance_variable_font(
-    path: Path, coords: dict[str, float], base_family: str, instance_name: str,
-) -> Path | None:
-    """Pin *coords* on the variable font *path*; return a static ``.ttf``.
-
-    fpdf2 embeds a variable font at its default axis values (verified
-    against ``add_font``: it accepts the file, but the ``wght`` default
-    — e.g. 200 for Manrope, 400 for Google Sans — is what gets drawn),
-    so a request for Medium would render Regular/ExtraLight.  Pinning
-    the axes with fontTools' ``instantiateVariableFont`` bakes the
-    requested instance into a static face fpdf2 renders correctly.
-    The result lands in :func:`_instance_dir` and is returned as the
-    resolved path.
-    """
-    if _instantiateVariableFont is None or _TTFont is None:
-        return None
-    font = None
-    try:
-        font = _TTFont(str(path))
-        static = _instantiateVariableFont(font, coords)
-        safe = re.sub(
-            r"[^A-Za-z0-9._-]", "_", f"{base_family}-{instance_name}",
-        )
-        dest = _instance_dir() / f"{safe}.ttf"
-        static.save(str(dest))
-        return dest
-    except Exception:
-        get_logger().warning(
-            f'Variable font "{base_family}" could not be instanced from '
-            f"{path}; falling back to the raw file (default weight)."
-        )
-        return None
-    finally:
-        if font is not None:
-            try:
-                font.close()
-            except Exception:
-                pass
-
-
-def _resolve_ttf(files: list[Path], family: str) -> Path | None:
-    """Match *family* across *files*, instancing variable fonts first.
-
-    A variable font (one with an ``fvar`` table) matches when the
-    request equals its base family — the Regular named instance is
-    used, since a bare family name conventionally means Regular — or
-    equals the composite ``"{base_family} {instance}"``, which is how
-    ``"Google Sans Medium"`` reaches the Medium instance of Google
-    Sans.  The name-table-only matcher cannot see that name at all:
-    Google Sans lists just ``Google Sans``/``Regular`` in its name
-    table (no name-ID 16/17), so the instance names in ``fvar`` are
-    the only place ``Medium`` exists.  A matched variable font is
-    pinned to the instance's coordinates and returned as a static
-    ``.ttf`` (:func:`_instance_variable_font`); if instancing fails the
-    raw file is returned by the static pass below (wrong weight, but
-    it embeds).  Static files fall through to the exact
-    :func:`_match_family` rule unchanged.
-    """
-    target = family.lower()
-    if _TTFont is not None:
-        for path in files:
-            info = _read_variable_info(path)
-            if info is None:
-                continue
-            base, subfamily, instances, default_coords = info
-            coords: dict[str, float] | None = None
-            instance_name = "Default"
-            if base.lower() == target:
-                # A bare family request means the upright face; an
-                # italic file (same base family, e.g. Google Sans
-                # italic) must not win it — composites are unaffected
-                # because their instance names carry the " Italic"
-                # suffix and never equal a plain weight name.
-                if "italic" in subfamily.lower() and "italic" not in target:
+        for resolved_rec in section.recordings:
+            screenshot_paths = (screenshot_paths_by_recording or {}).get(
+                resolved_rec.recording.source_path
+            ) or resolved_rec.recording.screenshot_paths
+            rec_body: list[str] = []
+            for line in resolved_rec.lines:
+                segments = _split_screenshot_segments(line)
+                if len(segments) == 1 and segments[0][0] == "text":
+                    rec_body.append(
+                        f'<p style="margin:0; font-family:&quot;{_esc(body_font)}&quot;; '
+                        f'font-size:{_BODY_FONT_SIZE_PT}pt; color:#000000;">'
+                        f'{_line_spans(segments[0][1])}</p>'
+                    )
                     continue
-                instance_name = "Regular" if "Regular" in instances else "Default"
-                coords = instances.get("Regular", default_coords)
-            else:
-                for inst_name, inst_coords in instances.items():
-                    if f"{base} {inst_name}".lower() == target:
-                        instance_name = inst_name
-                        coords = inst_coords
-                        break
-            if coords is None:
-                continue
-            static = _instance_variable_font(
-                path, coords, base, instance_name,
-            )
-            if static is not None:
-                return static
-    return _match_family(files, family)
+                for kind, payload in segments:
+                    if kind == "text":
+                        rec_body.append(
+                            f'<p style="margin:0; font-family:&quot;{_esc(body_font)}&quot;; '
+                            f'font-size:{_BODY_FONT_SIZE_PT}pt; color:#000000;">'
+                            f'{_line_spans(payload)}</p>'
+                        )
+                    else:
+                        html = _screenshot_rows_html(
+                            payload, screenshot_paths, screenshot_config,
+                            content_w_px,
+                        )
+                        if html:
+                            rec_body.append(html)
+            if rec_body:
+                # Fix 3: the WHOLE recording (text lines + screenshot
+                # rows) rides in one avoid-break table.  Qt ignores
+                # page-break-inside: avoid on <div>/<p> — it only
+                # honours it on <table> — so a recording can no longer
+                # be split across a page break.  (A recording taller
+                # than one page is still split by Qt; avoid only moves
+                # whole recordings.)  The 25 px bottom margin is the
+                # gap between consecutive recordings (Qt honours
+                # longhand margin-* on tables).
+                # border/cellspacing/cellpadding="0": Qt's table
+                # defaults (cellSpacing=2) inset the cell 2 px right
+                # and down, which misaligned body text and screenshots
+                # against the header/footer margins — the same
+                # zero-spacing attrs the screenshot rows already use.
+                body.append(
+                    '<table width="100%" border="0" cellspacing="0" '
+                    'cellpadding="0" style="page-break-inside: avoid; '
+                    'margin-bottom:25px;">'
+                    "<tr><td>"
+                )
+                body.extend(rec_body)
+                body.append("</td></tr></table>")
+
+    return (
+        "<html><head><style>"
+        f"body {{ font-family: '{body_font}', sans-serif; "
+        f"font-size: {_BODY_FONT_SIZE_PT}pt; color: #000000; }}"
+        f"h1, h2, .header {{ font-family: '{header_font}', sans-serif; }}"
+        "</style></head>"
+        f'<body style="margin:0; padding:0; '
+        f'font-family:&quot;{_esc(body_font)}&quot;; '
+        f'font-size:{_BODY_FONT_SIZE_PT}pt; color:#000000;">'
+        f'{"".join(body)}'
+        "</body></html>"
+    )
 
 
-def _resolve_font(family_name: str) -> tuple[Path, str] | None:
-    """Return ``(font_path, family_name_for_fpdf)`` if the font can be
-    found on this system, or ``None`` if it cannot.
+# ---------------------------------------------------------------------------
+# Document construction (shared by render and measurement)
+# ---------------------------------------------------------------------------
 
-    Callers must fall back to Helvetica on ``None``.  ``"Helvetica"``
-    itself never resolves: it is an fpdf built-in core font, never a
-    font file on disk.  Results (including misses) are cached per
-    family name.
+def _make_text_document(html: str, page_config: PageConfig):
+    """Build the QTextDocument used both to render and to measure.
 
-    Each search directory (per-user then system-wide on Windows, see
-    :func:`_font_search_dirs`) is globbed for BOTH ``*.ttf`` files and
-    ``*.ttc`` TrueType Collections.  Plain TTFs match by the filename
-    heuristic or the fontTools name table; a variable TTF (with an
-    ``fvar`` table) additionally matches its base family or the
-    composite ``"{base} {instance}"`` (e.g. ``"Google Sans Medium"``)
-    and is pinned to a static ``.ttf`` at that instance's weight
-    (:func:`_resolve_ttf`) — fpdf2 would otherwise embed it at the
-    default axis values.  A ``.ttc`` is opened with fontTools'
-    ``TTCollection`` and matched subfont by subfont
-    (:func:`_match_ttc_subfont`); fpdf2 accepts a collection path
-    directly (verified against fpdf2's ``add_font``), so the resolver
-    returns the ``.ttc`` file itself and no extraction happens.
-    Without fontTools the collections cannot be parsed and are skipped
-    with a warning.  Within one directory a TTF match wins over a TTC
-    match.
+    The avoid-break pass (below) must see byte-identical layout to the
+    real render, so both go through here: same default font, same
+    ``setTextWidth`` column bound, same finite page size (which is what
+    keeps ``QTextDocument.print()`` on its paginated path — see
+    :func:`usable_height_px`).
     """
-    if not family_name or family_name.lower() == "helvetica":
-        return None
-    if family_name in _FONT_CACHE:
-        return _FONT_CACHE[family_name]
+    _ensure_gui_application()
+    from PySide6.QtCore import QSizeF
+    from PySide6.QtGui import QFont, QTextDocument
 
-    result: tuple[Path, str] | None = None
-    for directory, recursive in _font_search_dirs():
-        if not directory.is_dir():
-            continue
-        star = "**/" if recursive else ""
-        ttf_files = sorted(
-            p for p in directory.glob(f"{star}*.ttf") if p.is_file()
-        )
-        match = _resolve_ttf(ttf_files, family_name)
-        if match is not None:
-            result = (match, family_name)
+    doc = QTextDocument()
+    doc.setDocumentMargin(0)
+    # Rule 3: Qt needs the font loaded, not just named in CSS.  A
+    # family name is honoured if installed; a font FILE path is
+    # registered with the application font database first.  The
+    # resolved body family becomes the document default so unstyled
+    # text still renders in it.
+    doc.setDefaultFont(QFont(_load_font(page_config.body_font)))
+    doc.setHtml(html)
+    # Rule 1: constrain the text column to the usable pixel width —
+    # this is what makes Qt wrap text and flow images inside the
+    # page margins (CSS width is ignored).
+    doc.setTextWidth(usable_width_px(page_config))
+    # Fix 1: setTextWidth() stores pageSize.height = -1, which Qt
+    # treats as "document not paginated".  QTextDocument.print()
+    # then falls back to cloning the document with ITS OWN 2 cm
+    # root-frame margins and a printed page number on every page —
+    # on top of the PageConfig margins already set on the writer,
+    # that is the huge white border.  A finite page size makes
+    # print() paginate against this exact PageConfig box instead:
+    # the writer carries the PageConfig margins (setPageLayout in
+    # export_layout_pdf), the document margin is 0, so the only
+    # margins in the PDF are the configured ones — on every page.
+    doc.setPageSize(QSizeF(
+        usable_width_px(page_config),
+        usable_height_px(page_config),
+    ))
+    return doc
+
+
+# ---------------------------------------------------------------------------
+# Whole-recording page breaks (Fix 3)
+# ---------------------------------------------------------------------------
+
+# Markers emitted by build_document_html.  Each is unique in the
+# document: the wrapper's full tag (its attribute order plus the
+# avoid/margin style) only matches recording wrappers — screenshot
+# tables carry the attrs in a different order and a margin-top style —
+# and only Show Header divs start with the padding:0 prefix
+# (_HEADER_MARKER).  The wrapper also carries border/cellspacing/
+# cellpadding="0" so Qt's default 2 px cell spacing cannot inset the
+# body against the chrome margins.
+_AVOID_MARKER = (
+    '<table width="100%" border="0" cellspacing="0" cellpadding="0" '
+    'style="page-break-inside: avoid; margin-bottom:25px;">'
+)
+# The same wrapper with Qt's supported forced-break property appended.
+# Qt 6's CSS parser knows only page-break-before/after — the property
+# table in qcssparser.cpp has no page-break-inside at all — so the
+# "avoid" requirement is realised by measuring and inserting an
+# explicit break where a recording would otherwise straddle.  The
+# forced break IS honoured on tables (blockFormat → frameFormat →
+# newPage() in qtextdocumentlayout.cpp).
+_AVOID_FORCED_MARKER = (
+    '<table width="100%" border="0" cellspacing="0" cellpadding="0" '
+    'style="page-break-inside: avoid; margin-bottom:25px; '
+    'page-break-before: always;">'
+)
+# Show-header div prefix and its forced-break twin.  Qt also ignores
+# ``page-break-after: avoid`` (the value parses but does nothing), so an
+# orphaned header is moved by the same measure/insert pass: the forced
+# break goes on the header group's FIRST line, which carries the whole
+# group onto the next page together with its recording.
+_HEADER_MARKER = '<div style="margin:0; padding:0; '
+_HEADER_FORCED_MARKER = '<div style="margin:0; padding:0; page-break-before: always; '
+# Measurement passes: each pass re-measures with the breaks found so
+# far applied (every break shifts everything after it).  Realistic
+# documents converge in 2-3 passes; the cap only guards a pathological
+# cascade — on expiry the current best markup is rendered as-is.
+_AVOID_MAX_PASSES = 8
+# A forced break starts the table ~2 px below the page top (measured:
+# Qt's page-top margin), so a wrapper only fits a fresh page if it
+# leaves that offset plus rounding to spare.  Anything taller would
+# split anyway — never spend a page on it.
+_AVOID_MIN_SLACK_PX = 3.0
+# Float tolerance for page-boundary arithmetic (ceil() on exact
+# multiples must still treat the boundary as "reached").
+_BOUNDARY_EPS = 1e-9
+
+
+class _LayoutMeasure(NamedTuple):
+    """Measured geometry of one laid-out document.
+
+    ``wrappers``: ``(top, bottom)`` per recording wrapper, in document
+    order.  ``header_lines``: ``(top, bottom, next_top)`` per Show
+    Header line (13 pt block), in document order — ``next_top`` is the
+    top of the first following block with non-empty text (empty
+    spacer blocks have unreliable rects and are skipped), or ``None``
+    at the document end.  ``header_groups``: ``(first, last)`` line
+    index ranges; consecutive header lines with only empty blocks
+    between them form one group (the section's header block).
+    """
+    wrappers: list[tuple[float, float]]
+    header_lines: list[tuple[float, float, float | None]]
+    header_groups: list[tuple[int, int]]
+
+
+def _marker_items(html: str) -> list[tuple[str, int, int]]:
+    """All break markers in *html* as ``(kind, position, index)``.
+
+    ``kind`` is ``"wrapper"`` or ``"header"``; ``index`` counts markers
+    of that kind in document order (the id the measurement pass keys
+    breaks on).  *html* must be BASE markup — forced markers embed the
+    base marker as a prefix and would double-count.
+    """
+    items: list[tuple[str, int, int]] = []
+    cursor = 0
+    wrapper_i = header_i = 0
+    while True:
+        wpos = html.find(_AVOID_MARKER, cursor)
+        hpos = html.find(_HEADER_MARKER, cursor)
+        candidates = [
+            (pos, kind) for pos, kind in ((wpos, "wrapper"), (hpos, "header"))
+            if pos != -1
+        ]
+        if not candidates:
             break
-        ttc_files = sorted(
-            p for p in directory.glob(f"{star}*.ttc") if p.is_file()
+        pos, kind = min(candidates)
+        if kind == "wrapper":
+            items.append(("wrapper", pos, wrapper_i))
+            wrapper_i += 1
+        else:
+            items.append(("header", pos, header_i))
+            header_i += 1
+        cursor = pos + 1
+    return items
+
+
+def _apply_pagination(
+    html: str,
+    wrapper_breaks: set[int],
+    header_breaks: set[int],
+) -> str:
+    """Rebuild *html* with the forced breaks currently in the sets.
+
+    Chain rule: a break only applies when the PREVIOUS marker's break
+    did not apply, unless both are wrappers.  A header forced to a
+    fresh page must carry its first recording with it — breaking the
+    wrapper as well would park the header alone again (the orphan this
+    pass exists to prevent) — while wrapper→wrapper breaks (Fix 3's
+    whole-recording priority) stay independent.
+    """
+    items = _marker_items(html)
+    if not items:
+        return html
+    applied: list[bool] = []
+    for i, (kind, _pos, index) in enumerate(items):
+        in_set = index in (
+            wrapper_breaks if kind == "wrapper" else header_breaks
         )
-        if not ttc_files:
-            continue
-        if _TTCollection is None:
-            get_logger().warning(
-                f'Font "{family_name}": fontTools is not available, so '
-                f".ttc collections under {directory} cannot be parsed "
-                "and are being skipped."
-            )
-            continue
-        for ttc in ttc_files:
-            if _match_ttc_subfont(ttc, family_name) is None:
+        if i == 0:
+            ok = in_set
+        else:
+            prev_kind = items[i - 1][0]
+            adjacent_pair = prev_kind == "wrapper" and kind == "wrapper"
+            ok = in_set and not (applied[-1] and not adjacent_pair)
+        applied.append(ok)
+    out: list[str] = []
+    cursor = 0
+    for (kind, pos, _index), force in zip(items, applied):
+        marker = _AVOID_MARKER if kind == "wrapper" else _HEADER_MARKER
+        forced = (
+            _AVOID_FORCED_MARKER if kind == "wrapper" else _HEADER_FORCED_MARKER
+        )
+        out.append(html[cursor:pos])
+        out.append(forced if force else marker)
+        cursor = pos + len(marker)
+    out.append(html[cursor:])
+    return "".join(out)
+
+
+def _measure_layout(
+    html: str, page_config: PageConfig,
+) -> _LayoutMeasure | None:
+    """Lay *html* out and measure wrappers + Show Header lines.
+
+    Coordinates are the document's own (continuous across page breaks:
+    page *k* spans ``[k*ph, (k+1)*ph)``).  Only root-level 1x1 tables
+    are recording wrappers (screenshot rows live nested inside a
+    wrapper).  Header lines are the 13 pt blocks — the Show Header is
+    the only 13 pt content in the document — found with a flat block
+    walk that crosses into table cells.  ``None`` means the probe
+    failed; callers then fall back to the unforced markup.
+    """
+    try:
+        doc = _make_text_document(html, page_config)
+        layout = doc.documentLayout()
+        from PySide6.QtGui import QTextTable
+
+        wrappers: list[tuple[float, float]] = []
+        for frame in doc.rootFrame().childFrames():
+            if not isinstance(frame, QTextTable):
                 continue
-            result = (ttc, family_name)
-            break
-        if result is not None:
-            break
+            if frame.rows() != 1 or frame.columns() != 1:
+                continue  # not a recording wrapper
+            cell = frame.cellAt(0, 0)
+            limit = cell.lastPosition()
+            block = doc.findBlock(cell.firstPosition())
+            top = float("inf")
+            bottom = float("-inf")
+            while block.isValid() and block.position() < limit:
+                rect = layout.blockBoundingRect(block)
+                top = min(top, rect.top())
+                bottom = max(bottom, rect.bottom())
+                following = block.next()
+                if following.position() <= block.position():
+                    break  # defensive: never spin at the document end
+                block = following
+            # An unmeasurable cell keeps its index (alignment with the
+            # marker inventory) but never triggers a break.
+            wrappers.append((top, bottom) if top <= bottom else (0.0, 0.0))
 
-    _FONT_CACHE[family_name] = result
+        # Flat walk over every block (root + table cells) in document
+        # order: (text, font size, top, bottom).
+        blocks: list[tuple[str, float, float, float]] = []
+        block = doc.firstBlock()
+        guard = 0
+        while block.isValid() and guard < 1_000_000:
+            rect = layout.blockBoundingRect(block)
+            blocks.append((
+                block.text(),
+                block.charFormat().fontPointSize(),
+                float(rect.top()),
+                float(rect.bottom()),
+            ))
+            following = block.next()
+            if following.position() <= block.position():
+                break
+            block = following
+            guard += 1
+
+        # next_top per block: top of the first following block with
+        # non-empty text (fs-0 spacer rects are unreliable — skipped).
+        next_top: list[float | None] = [None] * len(blocks)
+        seen: float | None = None
+        for i in range(len(blocks) - 1, -1, -1):
+            next_top[i] = seen
+            if blocks[i][0].strip():
+                seen = blocks[i][2]
+
+        header_lines: list[tuple[float, float, float | None]] = []
+        header_groups: list[tuple[int, int]] = []
+        group_last_block = -1
+        for i, (_text, fs, top, bottom) in enumerate(blocks):
+            if fs != _HEADER_FONT_SIZE_PT:
+                continue
+            line_idx = len(header_lines)
+            header_lines.append((top, bottom, next_top[i]))
+            # Extend the current group when only empty blocks separate
+            # this header line from the group's last line.
+            if header_groups and all(
+                not blocks[j][0].strip()
+                for j in range(group_last_block + 1, i)
+            ):
+                header_groups[-1] = (header_groups[-1][0], line_idx)
+            else:
+                header_groups.append((line_idx, line_idx))
+            group_last_block = i
+        return _LayoutMeasure(
+            wrappers=wrappers,
+            header_lines=header_lines,
+            header_groups=header_groups,
+        )
+    except Exception:
+        return None
+
+
+def _measure_wrappers(
+    html: str, page_config: PageConfig,
+) -> list[tuple[float, float]] | None:
+    """Lay *html* out and return ``(top, bottom)`` of every recording.
+
+    Thin wrapper over :func:`_measure_layout` kept for callers that
+    only need the wrapper extents (see its docstring for coordinates
+    and the ``None`` fallback contract).
+    """
+    measure = _measure_layout(html, page_config)
+    return None if measure is None else measure.wrappers
+
+
+def _orphaned_header_groups(
+    measure: _LayoutMeasure, page_h: float,
+) -> set[int]:
+    """Header-group first-line indices stranded at a page bottom.
+
+    A group is orphaned when a page boundary falls between its last
+    line's bottom and the top of the next non-empty block — the header
+    sits alone at the foot of a page while its recording starts on the
+    next one.  Returns the marker index (the group's first line) to
+    force onto a fresh page.
+    """
+    orphans: set[int] = set()
+    for first, last in measure.header_groups:
+        bottom = max(measure.header_lines[i][1] for i in range(first, last + 1))
+        next_top = measure.header_lines[last][2]
+        if next_top is None:
+            continue  # header ends the document: nothing can strand it
+        k = math.ceil(bottom / page_h - _BOUNDARY_EPS)
+        boundary = k * page_h
+        if boundary <= 0:
+            boundary += page_h
+        if (
+            boundary >= bottom - _BOUNDARY_EPS
+            and boundary <= next_top + _BOUNDARY_EPS
+        ):
+            orphans.add(first)
+    return orphans
+
+
+def _avoid_straddle_breaks(html: str, page_config: PageConfig) -> str:
+    """Move recordings that would split, and orphaned headers, down a page.
+
+    Qt 6 ignores ``page-break-inside: avoid`` AND
+    ``page-break-after: avoid`` (both parse, neither is enforced — the
+    property table in qcssparser.cpp has no page-break-inside at all),
+    so "recordings stay whole" and "headers stay with their recording"
+    are done by measurement: lay the HTML out, find every recording
+    wrapper crossing a page boundary and every Show Header stranded at
+    a page foot, and re-emit them with ``page-break-before: always`` —
+    which Qt DOES honour on tables and divs.  A break shifts everything
+    after it, so the measure/apply cycle repeats until nothing new
+    appears; the chain rule in :func:`_apply_pagination` keeps a
+    forced header from being split from its recording again.  Wrappers
+    taller than a page are left alone: they must split regardless and
+    forcing them to a fresh page would only waste the rest of the
+    current one.
+
+    When the cycle settles, every forced break is re-checked WITHOUT
+    it: a break a later pass made redundant (its header no longer
+    stranded at a foot, its wrapper no longer crossing a boundary) is
+    retired.  A stale ``page-break-before`` still pushes everything
+    after it down a whole page — a page ending in a huge blank while
+    the recording it holds back clearly fits the leftover space.
+    """
+    wrapper_total = html.count(_AVOID_MARKER)
+    header_total = html.count(_HEADER_MARKER)
+    if wrapper_total == 0 and header_total == 0:
+        return html
+    page_h = float(usable_height_px(page_config))
+    wrapper_breaks: set[int] = set()
+    header_breaks: set[int] = set()
+    # A header inventory that fails to measure (a whitespace-only
+    # header line Qt drops from the layout) disables ONLY the header
+    # fixes — wrapper breaks keep their strict drift check.
+    headers_usable = True
+    result = html
+    for _ in range(_AVOID_MAX_PASSES):
+        result = _apply_pagination(html, wrapper_breaks, header_breaks)
+        measure = _measure_layout(result, page_config)
+        if measure is None or len(measure.wrappers) != wrapper_total:
+            # Probe failed or the wrapper inventory drifted: fall back
+            # to plain markup (Qt then paginates as it sees fit).
+            return html
+        if headers_usable and len(measure.header_lines) != header_total:
+            headers_usable = False
+            header_breaks.clear()
+        new_wrappers = {
+            index
+            for index, (top, bottom) in enumerate(measure.wrappers)
+            if index not in wrapper_breaks
+            and (bottom - top) < page_h - _AVOID_MIN_SLACK_PX
+            and (top % page_h) + (bottom - top) > page_h
+        }
+        new_headers: set[int] = set()
+        if headers_usable:
+            new_headers = (
+                _orphaned_header_groups(measure, page_h) - header_breaks
+            )
+        if not new_wrappers and not new_headers:
+            # Nothing new to force — but a break forced in an EARLIER
+            # pass can be redundant under the FINAL break set (a later
+            # break shifted its header off the page foot / its wrapper
+            # off the boundary).  Re-measure each forced break without
+            # it and retire the stale ones; one more pass then runs on
+            # the pruned set (if retiring re-straddles something else,
+            # the normal rules above re-add that break).  An
+            # unverifiable probe keeps its break — never remove a
+            # break that cannot be re-validated.
+            stale_wrappers: set[int] = set()
+            for index in sorted(wrapper_breaks):
+                probe = _measure_layout(
+                    _apply_pagination(
+                        html, wrapper_breaks - {index}, header_breaks,
+                    ),
+                    page_config,
+                )
+                if probe is None or len(probe.wrappers) != wrapper_total:
+                    continue
+                top, bottom = probe.wrappers[index]
+                still_needed = (
+                    (bottom - top) < page_h - _AVOID_MIN_SLACK_PX
+                    and (top % page_h) + (bottom - top) > page_h
+                )
+                if not still_needed:
+                    stale_wrappers.add(index)
+            stale_headers: set[int] = set()
+            if headers_usable:
+                for index in sorted(header_breaks):
+                    probe = _measure_layout(
+                        _apply_pagination(
+                            html,
+                            wrapper_breaks - stale_wrappers,
+                            header_breaks - {index},
+                        ),
+                        page_config,
+                    )
+                    if probe is None or len(probe.header_lines) != header_total:
+                        continue
+                    if index not in _orphaned_header_groups(probe, page_h):
+                        stale_headers.add(index)
+            if not stale_wrappers and not stale_headers:
+                return result
+            wrapper_breaks -= stale_wrappers
+            header_breaks -= stale_headers
+            continue
+        wrapper_breaks.update(new_wrappers)
+        header_breaks.update(new_headers)
     return result
 
 
-def _register_font(pdf, family_name: str, resolved, role: str) -> str:
-    """Register *resolved* on *pdf*; return the family to draw with.
+# ---------------------------------------------------------------------------
+# Qt application bootstrap
+# ---------------------------------------------------------------------------
 
-    Helvetica when the family is the fpdf built-in, when the system has
-    no matching TTF (logged — the user picked a font this machine does
-    not have), or when fpdf2 rejects the file.  The two roles (body,
-    header) resolve independently.
+# Strong reference so a locally-created QGuiApplication is not garbage
+# collected while the exporter (or a later call) still needs it.
+_GUI_APP = None
+
+
+def _ensure_gui_application():
+    """Return a live QGuiApplication, creating an offscreen one if needed.
+
+    Qt's font and PDF backends require a QGuiApplication.  The desktop
+    app already has one (so this is a no-op there); headless callers
+    and the test suite get an offscreen instance.
     """
-    if resolved is None:
-        if family_name and family_name.lower() != "helvetica":
-            get_logger().warning(
-                f'Font "{family_name}" for {role} text was not found on '
-                "this system; falling back to Helvetica."
-            )
-        return "Helvetica"
-    path, family = resolved
-    try:
-        # fpdf2 keys fonts by family+style and raises on an unknown
-        # key, so the one resolved file must be registered under every
-        # style the exporter's set_font() calls use ("B"/"I" modifiers
-        # stay unchanged).  No separate bold/italic files are
-        # available, so each key embeds the same face.
-        for style in ("", "B", "I", "BI"):
-            pdf.add_font(family, style, str(path))
-    except Exception:
-        get_logger().warning(
-            f'Font "{family_name}" for {role} text could not be loaded '
-            f"from {path}; falling back to Helvetica."
-        )
-        return "Helvetica"
-    return family
+    global _GUI_APP
+    from PySide6.QtGui import QGuiApplication
 
-
-def _separator_for_font(separator: str, family: str | None) -> str:
-    """Reduce *separator* to characters *family* can actually draw.
-
-    fpdf substitutes ``?`` for glyphs the active font lacks — which is
-    how the default U+2500 box-drawing separator turned into a row of
-    question marks under the built-in Helvetica (the removed pre-pass
-    did the same substitution itself via ``latin-1 errors="replace"``,
-    before fpdf ever saw the character).
-
-    Coverage rules:
-
-    - A family registered from a TTF keeps every character in that
-      font's cmap (read through fontTools when it is available), so a
-      font that really contains the box character keeps it.
-    - Anything else — the core fonts, a family that never resolved, an
-      unreadable font file, or no fontTools — is treated as latin-1
-      (fpdf's own limit for the built-ins); every other character
-      becomes ``-``.
-    """
-    if not separator:
-        return ""
-    resolved = _FONT_CACHE.get(family) if family else None
-    codepoints: set[int] | None = None
-    if resolved is not None and _TTFont is not None:
-        try:
-            font = _TTFont(str(resolved[0]), lazy=True)
-            try:
-                cmap = font.getBestCmap()
-            finally:
-                font.close()
-            codepoints = set(cmap) if cmap else None
-        except Exception:
-            codepoints = None
-    if codepoints is None:
-        return "".join(ch if ord(ch) <= 0xFF else "-" for ch in separator)
-    return "".join(ch if ord(ch) in codepoints else "-" for ch in separator)
+    existing = QGuiApplication.instance()
+    if existing is not None:
+        return existing
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _GUI_APP = QGuiApplication([])
+    return _GUI_APP
 
 
 # ---------------------------------------------------------------------------
-# Main export function
+# Page chrome painting (header / footer bands)
+# ---------------------------------------------------------------------------
+
+class _ChromeOp(NamedTuple):
+    """One paint step for a header/footer band, in page coordinates.
+
+    ``kind`` is ``"rect"`` (band/page background fill), ``"text"``
+    (one slot's text, anchored in ``rect``) or ``"image"`` (a logo,
+    drawn to fill ``rect``).  Fields unused by a kind stay ``None``.
+    Building the ops is a pure function of the resolved row and the
+    PageConfig, so tests can assert chrome content and geometry
+    without parsing PDF streams; :func:`_paint_chrome_ops` is the thin
+    QPainter translation.
+    """
+    kind: str
+    rect: tuple[float, float, float, float]  # x, y, w, h
+    color: str | None = None    # fill colour ("rect") / text colour ("text")
+    text: str | None = None     # "text"
+    align: str | None = None    # "left" | "center" | "right" ("text")
+    family: str | None = None   # "text"
+    size_pt: float | None = None
+    bold: bool = False
+    path: str | None = None     # "image"
+
+
+def _page_px(page_config: PageConfig) -> tuple[int, int]:
+    """Full page size in device pixels at the exporter's 96 DPI.
+
+    Matches QPdfWriter's own device pixels (probe: A4 -> 793x1122) —
+    the painter works in these coordinates with zero writer margins.
+    """
+    return (
+        int(page_config.width_mm * _DPI / _MM_PER_INCH),
+        int(page_config.height_mm * _DPI / _MM_PER_INCH),
+    )
+
+
+def _margins_px(page_config: PageConfig) -> tuple[float, float, float, float]:
+    """Page margins in pixels as ``(top, right, bottom, left)``."""
+    mt, mr, mb, ml = page_config.effective_margins_mm()
+    return (mt * _MM_TO_PX, mr * _MM_TO_PX, mb * _MM_TO_PX, ml * _MM_TO_PX)
+
+
+def _chrome_ops(
+    row: tuple[_ResolvedSlot, _ResolvedSlot, _ResolvedSlot] | None,
+    page_config: PageConfig,
+    *,
+    at_top: bool,
+    family: str,
+    footer: bool = False,
+) -> list[_ChromeOp]:
+    """Paint plan for one header/footer band — preview geometry.
+
+    The band spans the full page width and is centred on the margin
+    midline (top margin for a header, bottom margin for a footer),
+    exactly like the Preview's ``_add_chrome_band``: ``band_h`` is the
+    tallest slot (text line height or scaled logo) plus 2 px, slots
+    anchor left at the left margin / centre on the page centre / right
+    ending at the right margin, all vertically centred.  A band
+    background rectangle is emitted first when the PageConfig sets one.
+
+    Text policy: header slots use the header family, their own size
+    and weight; the FOOTER (``footer=True``) is pinned to the body
+    family at 9 pt normal weight (Fix 4: it must never inherit bold).
+    Colour is the slot's own "#RRGGBB", falling back to the Preview's
+    chrome grey.  ``row is None`` (or a row with no drawable slot)
+    yields no ops — nothing is painted.
+    """
+    if row is None:
+        return []
+    _ensure_gui_application()
+    from PySide6.QtGui import QFont, QFontMetrics
+
+    page_w, page_h = _page_px(page_config)
+    mt, mr, mb, ml = _margins_px(page_config)
+
+    # Measure every slot first: the band height is the tallest slot.
+    items: list[tuple | None] = []
+    heights: list[float] = []
+    for slot in row:
+        if slot is None:
+            items.append(None)
+            continue
+        if isinstance(slot, _LogoDraw):
+            target_w = max(1, round(slot.width_mm * _MM_TO_PX))
+            try:
+                orig_w, orig_h = _image_dimensions(slot.path)
+            except Exception:
+                items.append(None)  # unreadable logo: never drawn
+                continue
+            if orig_w <= 0:
+                items.append(None)
+                continue
+            scaled_h = max(1, round(orig_h * target_w / orig_w))
+            items.append(("image", str(slot.path), float(target_w),
+                          float(scaled_h)))
+            heights.append(float(scaled_h))
+            continue
+        if footer:
+            size_pt, bold = 9.0, False  # Fix 4: plain 9 pt body font
+        else:
+            size_pt, bold = float(slot.font_size), bool(slot.bold)
+        font = QFont(family)
+        font.setPointSizeF(size_pt)
+        font.setBold(bold)
+        items.append(("text", slot, size_pt, bold))
+        heights.append(float(QFontMetrics(font).height()))
+    if not heights:
+        return []  # an all-empty row draws no band at all
+
+    band_h = max(heights) + 2
+    if at_top:
+        y = max(0.0, round(mt / 2 - band_h / 2))
+    else:
+        y = min(
+            float(page_h - band_h),
+            round(page_h - mb / 2 - band_h / 2),
+        )
+
+    ops: list[_ChromeOp] = []
+    band_bg = (
+        page_config.header_background_color
+        if at_top else page_config.footer_background_color
+    )
+    bg_hex = _valid_hex(band_bg)
+    if bg_hex:
+        ops.append(_ChromeOp(
+            kind="rect", rect=(0.0, y, float(page_w), band_h), color=bg_hex,
+        ))
+
+    # Slot anchors: left at the left margin, centre on the page centre,
+    # right ending at the right margin — all v-centred in the band.
+    anchors = (
+        (ml, max(1.0, page_w - ml), "left"),
+        (0.0, float(page_w), "center"),
+        (0.0, max(1.0, page_w - mr), "right"),
+    )
+    for index, (item, (x, w, align)) in enumerate(zip(items, anchors)):
+        if item is None:
+            continue
+        if item[0] == "image":
+            _kind, path, pw, ph = item
+            if index == 0:            # left: at the left margin
+                logo_x = ml
+            elif index == 1:          # centre: on the page centre
+                logo_x = (page_w - pw) / 2
+            else:                     # right: ends at the right margin
+                logo_x = page_w - mr - pw
+            ops.append(_ChromeOp(
+                kind="image",
+                rect=(logo_x, y + (band_h - ph) / 2, pw, ph),
+                path=path,
+            ))
+            continue
+        _kind, slot, size_pt, bold = item
+        ops.append(_ChromeOp(
+            kind="text",
+            rect=(x, y, w, band_h),
+            color=_valid_hex(slot.color) or _CHROME_TEXT_COLOR,
+            text=slot.text,
+            align=align,
+            family=family,
+            size_pt=size_pt,
+            bold=bold,
+        ))
+    return ops
+
+
+_TEXT_ALIGN = {
+    "left": 0x0001,    # Qt.AlignmentFlag.AlignLeft
+    "center": 0x0004,  # Qt.AlignmentFlag.AlignHCenter
+    "right": 0x0002,   # Qt.AlignmentFlag.AlignRight
+}
+# Horizontal-only flags: _paint_chrome_ops ORs AlignVCenter in when
+# drawing, so "center" must be AlignHCenter (0x0004).  0x0080 is
+# AlignVCenter — using it left-aligned centred text at the rect's x
+# (x=0 for the full-page centre rect) instead of centring it.
+
+
+def _paint_chrome_ops(painter, ops: list[_ChromeOp]) -> None:
+    """Draw *ops* on *painter* (page coordinates, painter untouched).
+
+    Text is drawn inside its anchor rect with vertical centring, so
+    multi-line slot text (``\\n`` from marker resolution) stays inside
+    the band like the Preview's labels do.
+    """
+    if not ops:
+        return
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QFont, QPixmap
+
+    for op in ops:
+        rect = QRectF(*op.rect)
+        if op.kind == "rect":
+            painter.fillRect(rect, QColor(op.color))
+            continue
+        if op.kind == "image":
+            pixmap = QPixmap(op.path)
+            if not pixmap.isNull():
+                painter.drawPixmap(rect, pixmap, QRectF(pixmap.rect()))
+            continue
+        font = QFont(op.family or "")
+        font.setPointSizeF(op.size_pt or 9.0)
+        font.setBold(op.bold)
+        painter.setFont(font)
+        painter.setPen(QColor(op.color or _CHROME_TEXT_COLOR))
+        align = Qt.AlignmentFlag(_TEXT_ALIGN[op.align or "left"])
+        painter.drawText(rect, align | Qt.AlignmentFlag.AlignVCenter, op.text or "")
+
+
+# ---------------------------------------------------------------------------
+# Export
 # ---------------------------------------------------------------------------
 
 def export_layout_pdf(
@@ -1456,8 +1406,6 @@ def export_layout_pdf(
     output = Path(output_path)
 
     # --- Resolve header/footer ---
-    # Resolution context: the first recording of the first non-empty
-    # show section.  Documents without recordings skip both entirely.
     header_cfg = document.layout.header
     footer_cfg = document.layout.footer
     context_recording: ExportRecording | None = None
@@ -1467,7 +1415,6 @@ def export_layout_pdf(
             break
     header_texts = _resolve_slot_row(header_cfg, context_recording)
     footer_texts = _resolve_slot_row(footer_cfg, context_recording)
-    header_scope = header_cfg.scope if header_cfg is not None else "all"
 
     # Latin-1 validation covers resolved TEXT only — logos are binary
     # and are not validated.
@@ -1485,94 +1432,121 @@ def export_layout_pdf(
         _validate_screenshots(screenshot_paths_by_recording)
 
     page_config = document.layout.page_config
-    screenshot_config = document.layout.screenshot_config
-    separator = document.separator
 
-    margin_top, margin_right, margin_bottom, margin_left = (
-        page_config.effective_margins_mm()
+    # --- Build HTML (same markup the Preview renders) ---
+    html = build_document_html(
+        document,
+        screenshot_paths_by_recording=screenshot_paths_by_recording,
     )
-    page_w = page_config.width_mm
-    usable_w = page_w - margin_left - margin_right
 
-    # --- Create PDF ---
-    # Fonts resolve BEFORE the instance exists (fpdf needs file paths,
-    # not family names); registration happens on the instance, before
-    # the first add_page() can trigger a header()/footer() draw.
-    body_font_file = _resolve_font(page_config.body_font)
-    header_font_file = _resolve_font(page_config.header_font)
-
-    # _LayoutPDF sets margins, auto page break, and the page format
-    # itself from page_config, and paints the resolved header/footer
-    # rows via fpdf's header()/footer() hooks.
-    pdf = _LayoutPDF(
-        header_texts=header_texts,
-        footer_texts=footer_texts,
-        header_scope=header_scope,
-        page_config=page_config,
-    )
-    pdf.body_font = _register_font(
-        pdf, page_config.body_font, body_font_file, "body"
-    )
-    pdf.header_font = _register_font(
-        pdf, page_config.header_font, header_font_file, "header"
-    )
-    pdf.add_page()
-
-    for section_idx, section in enumerate(document.show_sections):
-        # Sections flow continuously on the current page; there is no
-        # forced page break between them (fpdf's auto page break
-        # handles overflow).  The separator line only draws between
-        # sections.
-        if section_idx > 0:
-            # Separator line — only characters the active font can
-            # really draw (U+2500 under Helvetica would print as "?";
-            # _separator_for_font maps it to "-" instead).
-            if separator:
-                pdf.ln(4)
-                _apply_style(pdf, None, page_config)
-                safe_sep = _separator_for_font(separator, pdf.body_font)
-                pdf.cell(
-                    usable_w, 6,
-                    safe_sep * 60,
-                    new_x="LMARGIN", new_y="NEXT",
-                )
-                pdf.ln(2)
-
-        # --- Section bookmark/outline ---
-        try:
-            pdf.start_section(name=section.show_name, level=0)
-        except AttributeError:
-            # fpdf2 < 5.x may not have start_section
-            pass
-
-        # --- Header lines ---
-        for line in section.header_lines:
-            _render_resolved_line(pdf, line, usable_w, page_config)
-        pdf.ln(2)
-
-        # --- Recordings ---
-        for rec_idx, resolved_rec in enumerate(section.recordings):
-            # Inter-recording spacing
-            if rec_idx > 0:
-                pdf.ln(4)
-
-            # Render recording body lines
-            for line in resolved_rec.lines:
-                _render_resolved_line(
-                    pdf, line, usable_w, page_config,
-                    recording=resolved_rec.recording,
-                    screenshot_config=screenshot_config,
-                )
-
-    # --- Write to temp then move ---
+    # --- Render via Qt ---
     try:
+        _ensure_gui_application()
+        from PySide6.QtCore import QMarginsF, QRectF, QSizeF
+        from PySide6.QtGui import (
+            QColor,
+            QPageLayout,
+            QPageSize,
+            QPdfWriter,
+            QPainter,
+        )
+
+        # Fix 3 + orphan fix: Qt 6's CSS enforces neither
+        # page-break-inside nor page-break-after, so straddling
+        # recordings and orphaned Show Headers are found by a
+        # measurement pass and moved whole via page-break-before.
+        html = _avoid_straddle_breaks(html, page_config)
+
+        doc = _make_text_document(html, page_config)
+        # Body-vs-chrome alignment: the body is translated by the
+        # chrome margin floats below, so the document itself must add
+        # no extra inset — a non-zero document margin would shift every
+        # page's text right and down relative to header/footer.
+        doc.setDocumentMargin(0)
+
+        # Page chrome: resolved slots -> pure per-band op plan, painted
+        # once per page below (a QTextDocument can only emit a band
+        # once, in the flow).
+        body_font = page_config.body_font or "Helvetica"
+        header_font = page_config.header_font or body_font
+        header_ops = _chrome_ops(
+            header_texts,
+            page_config,
+            at_top=True,
+            family=_load_font(header_font),
+        )
+        footer_ops = _chrome_ops(
+            footer_texts,
+            page_config,
+            at_top=False,
+            family=_load_font(body_font),
+            footer=True,
+        )
+        header_scope = header_cfg.scope if header_cfg is not None else None
+        page_w, page_h = _page_px(page_config)
+        margin_t, _margin_r, _margin_b, margin_l = _margins_px(page_config)
+        usable_w = usable_width_px(page_config)
+        usable_h = usable_height_px(page_config)
+        page_bg = _valid_hex(page_config.page_background_color)
+
         output.parent.mkdir(parents=True, exist_ok=True)
         tmp_fd, tmp_path = tempfile.mkstemp(
             suffix=".pdf", dir=str(output.parent),
         )
         try:
             os.close(tmp_fd)
-            pdf.output(tmp_path)
+            writer = QPdfWriter(tmp_path)
+            # 96 DPI so the HTML's point sizes and the Preview's pixel
+            # geometry map 1:1 onto the page.
+            writer.setResolution(_DPI)
+            page_size = QPageSize(
+                QSizeF(page_config.width_mm, page_config.height_mm),
+                QPageSize.Unit.Millimeter,
+            )
+            # ZERO page margins: the painter then works in plain page
+            # coordinates (0,0 = page top-left), which is what lets the
+            # chrome bands sit in the margin area.  The PageConfig
+            # margins are applied by translating the body into the
+            # content box in the loop below.  width_mm/height_mm are
+            # already swapped for landscape by the model, so the
+            # orientation stays Portrait to avoid a second swap.
+            writer.setPageLayout(QPageLayout(
+                page_size,
+                QPageLayout.Orientation.Portrait,
+                QMarginsF(0, 0, 0, 0),
+                QPageLayout.Unit.Millimeter,
+            ))
+            painter = QPainter(writer)
+            if not painter.isActive():
+                raise LayoutPDFExportError(
+                    "Could not start a painter on the PDF writer."
+                )
+            try:
+                for page_index in range(max(1, doc.pageCount())):
+                    if page_index:
+                        writer.newPage()
+                    # Chrome first (page fill, header, footer), then
+                    # this page's body slice drawn on top.
+                    if page_bg:
+                        painter.fillRect(0, 0, page_w, page_h, QColor(page_bg))
+                    if header_ops and (
+                        header_scope == "all" or page_index == 0
+                    ):
+                        _paint_chrome_ops(painter, header_ops)
+                    if footer_ops:
+                        _paint_chrome_ops(painter, footer_ops)
+                    painter.save()
+                    painter.translate(
+                        margin_l, margin_t - page_index * usable_h,
+                    )
+                    doc.drawContents(
+                        painter,
+                        QRectF(0, page_index * usable_h, usable_w, usable_h),
+                    )
+                    painter.restore()
+            finally:
+                painter.end()
+            del writer
             Path(tmp_path).replace(output)
         except Exception:
             try:
@@ -1588,3 +1562,23 @@ def export_layout_pdf(
         ) from exc
 
     return output.resolve()
+
+
+# Per-side margin accessors in QPageLayout's (left, top, right, bottom)
+# order; the model returns (top, right, bottom, left).  The writer now
+# carries zero margins (the painter works in page coordinates), so
+# these are informational — _margins_px is what the render uses.
+def margin_left_for(page_config: PageConfig) -> float:
+    return page_config.effective_margins_mm()[3]
+
+
+def margin_top_for(page_config: PageConfig) -> float:
+    return page_config.effective_margins_mm()[0]
+
+
+def margin_right_for(page_config: PageConfig) -> float:
+    return page_config.effective_margins_mm()[1]
+
+
+def margin_bottom_for(page_config: PageConfig) -> float:
+    return page_config.effective_margins_mm()[2]

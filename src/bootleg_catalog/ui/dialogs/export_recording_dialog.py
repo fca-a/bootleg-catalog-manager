@@ -144,6 +144,7 @@ class _ExportRecordingFormDialog(QDialog):
         self.tour_edit = QLineEdit("" if rec.tour is None else rec.tour)
         self.show_edit = QLineEdit("" if rec.show is None else rec.show)
         self.generation_edit = QLineEdit("" if rec.generation is None else rec.generation)
+        self.cast_edit = QLineEdit("" if rec.cast is None else rec.cast)
         self.audio_source_edit = QLineEdit("" if rec.audio_source is None else rec.audio_source)
         self.video_source_edit = QLineEdit("" if rec.video_source is None else rec.video_source)
 
@@ -199,6 +200,7 @@ class _ExportRecordingFormDialog(QDialog):
         archival_layout.addRow("Country", self.country_edit)
         archival_layout.addRow("Tour", self.tour_edit)
         archival_layout.addRow("Show", self.show_edit)
+        archival_layout.addRow("Cast", self.cast_edit)
         archival_layout.addRow("Source", self.source_edit)
         archival_layout.addRow("Type", self.type_edit)
         archival_layout.addRow("Generation", self.generation_edit)
@@ -273,6 +275,7 @@ class _ExportRecordingFormDialog(QDialog):
             country=self.country_edit.text().strip() or None,
             tour=self.tour_edit.text().strip() or None,
             show=self.show_edit.text().strip() or None,
+            cast=self.cast_edit.text().strip() or None,
             source=self.source_edit.currentText().strip() or None,
             type=self.type_edit.currentText().strip() or None,
             generation=self.generation_edit.text().strip() or None,

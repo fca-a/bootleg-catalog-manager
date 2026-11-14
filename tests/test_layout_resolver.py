@@ -50,14 +50,14 @@ def _line(*elements: LayoutElement) -> LayoutLine:
 
 class TestEmptyDocument:
     def test_empty_groups(self, resolver: LayoutResolver) -> None:
-        layout = LayoutModel(name="L", show_header=[], recording_body=[])
+        layout = LayoutModel(name="L", show_header=[], video_body=[])
         doc = resolver.resolve(layout, [])
         assert doc.show_sections == []
         assert doc.separator == "\u2500"
         assert doc.layout is layout
 
     def test_empty_layout_with_groups(self, resolver: LayoutResolver) -> None:
-        layout = LayoutModel(name="L", show_header=[], recording_body=[])
+        layout = LayoutModel(name="L", show_header=[], video_body=[])
         groups = [ShowGroup(show_name="Show A", recordings=[_rec("/a.mkv")])]
         doc = resolver.resolve(layout, groups)
         assert len(doc.show_sections) == 1
@@ -76,7 +76,7 @@ class TestSingleShowSingleRecording:
         layout = LayoutModel(
             name="L",
             show_header=[_line(_field("Show", FieldType.ARCHIVAL))],
-            recording_body=[_line(_field("Duration", FieldType.TECHNICAL))],
+            video_body=[_line(_field("Duration", FieldType.TECHNICAL))],
         )
         rec = _rec("/a.mkv", show="Munich '97", duration=7421.0)
         groups = [ShowGroup(show_name="Munich '97", recordings=[rec])]
@@ -107,7 +107,7 @@ class TestShowHeaderArchivalResolution:
                     _field("Year", FieldType.ARCHIVAL),
                 ),
             ],
-            recording_body=[_line(_field("Title", FieldType.ARCHIVAL))],
+            video_body=[_line(_field("Title", FieldType.ARCHIVAL))],
         )
         rec = _rec("/a.mkv", show="Alegría", year=2010, title="Encore")
 
@@ -138,7 +138,7 @@ class TestMultipleShows:
         layout = LayoutModel(
             name="L",
             show_header=[_line(_field("Show", FieldType.ARCHIVAL))],
-            recording_body=[],
+            video_body=[],
         )
         groups = [
             ShowGroup(show_name="Alpha", recordings=[_rec("/a.mkv", show="Alpha")]),
@@ -158,7 +158,7 @@ class TestMultipleRecordingsPerShow:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("Title", FieldType.ARCHIVAL))],
+            video_body=[_line(_field("Title", FieldType.ARCHIVAL))],
         )
         r1 = _rec("/a.mkv", title="First")
         r2 = _rec("/b.mkv", title="Second")
@@ -175,7 +175,7 @@ class TestMultipleRecordingsPerShow:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("Duration", FieldType.TECHNICAL))],
+            video_body=[_line(_field("Duration", FieldType.TECHNICAL))],
         )
         r1 = _rec("/a.mkv", duration=100.0)
         r2 = _rec("/b.mkv", duration=200.0)
@@ -202,7 +202,7 @@ class TestShowHeader:
                     _field("Venue", FieldType.ARCHIVAL),
                 ),
             ],
-            recording_body=[],
+            video_body=[],
         )
         r1 = _rec("/a.mkv", show="Munich", venue="Olympiahalle")
         r2 = _rec("/b.mkv", show="Munich", venue="Different")
@@ -219,7 +219,7 @@ class TestShowHeader:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("Duration", FieldType.TECHNICAL))],
+            video_body=[_line(_field("Duration", FieldType.TECHNICAL))],
         )
         groups = [ShowGroup(show_name="Show", recordings=[_rec("/a.mkv")])]
         doc = resolver.resolve(layout, groups)
@@ -229,7 +229,7 @@ class TestShowHeader:
         layout = LayoutModel(
             name="L",
             show_header=[_line(_field("Show", FieldType.ARCHIVAL))],
-            recording_body=[],
+            video_body=[],
         )
         groups = [ShowGroup(show_name="Empty Show", recordings=[])]
         doc = resolver.resolve(layout, groups)
@@ -240,12 +240,12 @@ class TestShowHeader:
 # Recording body
 # ---------------------------------------------------------------------------
 
-class TestRecordingBody:
+class TestVideoBody:
     def test_text_literal_preserved(self, resolver: LayoutResolver) -> None:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_text("Format: "), _field("Extension", FieldType.TECHNICAL))],
+            video_body=[_line(_text("Format: "), _field("Extension", FieldType.TECHNICAL))],
         )
         rec = _rec("/a.mkv", extension=".mkv")
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -259,7 +259,7 @@ class TestRecordingBody:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[
+            video_body=[
                 _line(
                     _field("Resolution", FieldType.TECHNICAL),
                     _text(" | "),
@@ -281,7 +281,7 @@ class TestRecordingBody:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[
+            video_body=[
                 _line(_field("Type", FieldType.ARCHIVAL), _text(" / "), _field("Source", FieldType.ARCHIVAL)),
             ],
         )
@@ -299,7 +299,7 @@ class TestRecordingBody:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[
+            video_body=[
                 _line(
                     _field("Title", FieldType.ARCHIVAL),
                     _text(" — "),
@@ -318,6 +318,58 @@ class TestRecordingBody:
         assert elements[2].text == "1:15:00"
 
 
+class TestVideoAudioBodySelection:
+    """Each recording renders the body section matching its kind."""
+
+    @staticmethod
+    def _av_layout() -> LayoutModel:
+        return LayoutModel(
+            name="AV",
+            show_header=[],
+            video_body=[_line(_text("VIDEO BODY"))],
+            audio_body=[_line(_text("AUDIO BODY"))],
+        )
+
+    def test_video_recording_uses_video_body(self, resolver: LayoutResolver) -> None:
+        rec = _rec("/v.mkv")
+        groups = [ShowGroup(show_name="S", recordings=[rec])]
+        doc = resolver.resolve(self._av_layout(), groups)
+
+        body = doc.show_sections[0].recordings[0].lines
+        assert body[0].elements[0].text == "VIDEO BODY"
+
+    def test_audio_recording_uses_audio_body(self, resolver: LayoutResolver) -> None:
+        rec = _rec("/a.mp3", is_audio=True)
+        groups = [ShowGroup(show_name="S", recordings=[rec])]
+        doc = resolver.resolve(self._av_layout(), groups)
+
+        body = doc.show_sections[0].recordings[0].lines
+        assert body[0].elements[0].text == "AUDIO BODY"
+
+    def test_mixed_show_uses_per_recording_body(self, resolver: LayoutResolver) -> None:
+        video = _rec("/v.mkv", show="SP 2024")
+        audio = _rec("/a.mp3", is_audio=True, show="SP 2024")
+        groups = [ShowGroup(show_name="SP 2024", recordings=[video, audio])]
+        doc = resolver.resolve(self._av_layout(), groups)
+
+        recordings = doc.show_sections[0].recordings
+        assert recordings[0].lines[0].elements[0].text == "VIDEO BODY"
+        assert recordings[1].lines[0].elements[0].text == "AUDIO BODY"
+
+    def test_empty_audio_body_renders_no_lines(self, resolver: LayoutResolver) -> None:
+        layout = LayoutModel(
+            name="AV",
+            show_header=[],
+            video_body=[_line(_text("VIDEO BODY"))],
+            audio_body=[],
+        )
+        rec = _rec("/a.mp3", is_audio=True)
+        groups = [ShowGroup(show_name="S", recordings=[rec])]
+        doc = resolver.resolve(layout, groups)
+
+        assert doc.show_sections[0].recordings[0].lines == []
+
+
 # ---------------------------------------------------------------------------
 # Style preservation
 # ---------------------------------------------------------------------------
@@ -327,7 +379,7 @@ class TestStylePreservation:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_text("Header", bold=True), _text("Normal"))],
+            video_body=[_line(_text("Header", bold=True), _text("Normal"))],
         )
         rec = _rec("/a.mkv")
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -342,7 +394,7 @@ class TestStylePreservation:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("Show", FieldType.ARCHIVAL, bold=True))],
+            video_body=[_line(_field("Show", FieldType.ARCHIVAL, bold=True))],
         )
         rec = _rec("/a.mkv", show="Test")
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -360,12 +412,12 @@ class TestStylePreservation:
 
 class TestSeparator:
     def test_separator_preserved(self, resolver: LayoutResolver) -> None:
-        layout = LayoutModel(name="L", show_header=[], recording_body=[], separator="===")
+        layout = LayoutModel(name="L", show_header=[], video_body=[], separator="===")
         doc = resolver.resolve(layout, [])
         assert doc.separator == "==="
 
     def test_separator_none(self, resolver: LayoutResolver) -> None:
-        layout = LayoutModel(name="L", show_header=[], recording_body=[], separator=None)
+        layout = LayoutModel(name="L", show_header=[], video_body=[], separator=None)
         doc = resolver.resolve(layout, [])
         assert doc.separator is None
 
@@ -379,7 +431,7 @@ class TestNoneValues:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("Duration", FieldType.TECHNICAL))],
+            video_body=[_line(_field("Duration", FieldType.TECHNICAL))],
         )
         rec = _rec("/a.mkv", duration=None)
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -397,7 +449,7 @@ class TestInvalidFields:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("Nonexistent", FieldType.TECHNICAL))],
+            video_body=[_line(_field("Nonexistent", FieldType.TECHNICAL))],
         )
         rec = _rec("/a.mkv")
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -412,7 +464,7 @@ class TestInvalidFields:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("Show", FieldType.TECHNICAL))],
+            video_body=[_line(_field("Show", FieldType.TECHNICAL))],
         )
         rec = _rec("/a.mkv", show="My Show")
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -437,7 +489,7 @@ class TestErrorPropagation:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("Show", FieldType.TECHNICAL))],
+            video_body=[_line(_field("Show", FieldType.TECHNICAL))],
         )
         rec = _rec("/a.mkv", show="My Show")
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -453,7 +505,7 @@ class TestErrorPropagation:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("Duration", FieldType.ARCHIVAL))],
+            video_body=[_line(_field("Duration", FieldType.ARCHIVAL))],
         )
         rec = _rec("/a.mkv", duration=100.0)
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -469,7 +521,7 @@ class TestErrorPropagation:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("FakeField", FieldType.TECHNICAL))],
+            video_body=[_line(_field("FakeField", FieldType.TECHNICAL))],
         )
         rec = _rec("/a.mkv")
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -483,7 +535,7 @@ class TestErrorPropagation:
         layout = LayoutModel(
             name="L",
             show_header=[_line(_field("Show", FieldType.ARCHIVAL))],
-            recording_body=[_line(_field("Duration", FieldType.TECHNICAL))],
+            video_body=[_line(_field("Duration", FieldType.TECHNICAL))],
         )
         rec = _rec("/a.mkv", show="Test", duration=100.0)
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -496,7 +548,7 @@ class TestErrorPropagation:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[_line(_field("Show", FieldType.TECHNICAL))],
+            video_body=[_line(_field("Show", FieldType.TECHNICAL))],
         )
         rec = _rec("/a.mkv", show="My Show")
         groups = [ShowGroup(show_name="S", recordings=[rec])]
@@ -513,7 +565,7 @@ class TestErrorPropagation:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            recording_body=[
+            video_body=[
                 _line(_field("Show", FieldType.TECHNICAL)),  # wrong syntax
                 _line(_field("Duration", FieldType.ARCHIVAL)),  # wrong syntax
             ],
@@ -531,7 +583,7 @@ class TestErrorPropagation:
         layout = LayoutModel(
             name="L",
             show_header=[_line(_field("Duration", FieldType.ARCHIVAL))],  # wrong
-            recording_body=[_line(_field("Show", FieldType.TECHNICAL))],  # wrong
+            video_body=[_line(_field("Show", FieldType.TECHNICAL))],  # wrong
         )
         r1 = _rec("/a.mkv", show="X", duration=1.0)
         r2 = _rec("/b.mkv", show="Y", duration=2.0)
@@ -549,7 +601,7 @@ class TestErrorPropagation:
         layout = LayoutModel(
             name="L",
             show_header=[_line(_field("Show", FieldType.ARCHIVAL))],
-            recording_body=[],
+            video_body=[],
         )
         groups = [ShowGroup(show_name="Empty", recordings=[])]
         doc = resolver.resolve(layout, groups)
@@ -565,7 +617,7 @@ class TestErrorPropagation:
                 _line(_field("Show", FieldType.ARCHIVAL, bold=True)),
                 _line(_field("Location", FieldType.ARCHIVAL), _text(", "), _field("Country", FieldType.ARCHIVAL)),
             ],
-            recording_body=[
+            video_body=[
                 _line(_text("Format: "), _field("Extension", FieldType.TECHNICAL)),
                 _line(_field("Type", FieldType.ARCHIVAL), _text(" / "), _field("Source", FieldType.ARCHIVAL)),
             ],
@@ -588,23 +640,23 @@ class TestInputImmutability:
         layout = LayoutModel(
             name="L",
             show_header=[_line(_field("Show", FieldType.ARCHIVAL))],
-            recording_body=[_line(_field("Duration", FieldType.TECHNICAL))],
+            video_body=[_line(_field("Duration", FieldType.TECHNICAL))],
         )
         original_header_content = layout.show_header[0].elements[0].content
-        original_body_content = layout.recording_body[0].elements[0].content
+        original_body_content = layout.video_body[0].elements[0].content
 
         groups = [ShowGroup(show_name="S", recordings=[_rec("/a.mkv", show="X", duration=1.0)])]
         resolver.resolve(layout, groups)
 
         assert layout.show_header[0].elements[0].content == original_header_content
-        assert layout.recording_body[0].elements[0].content == original_body_content
+        assert layout.video_body[0].elements[0].content == original_body_content
 
     def test_recording_not_modified(self, resolver: LayoutResolver) -> None:
         rec = _rec("/a.mkv", show="Test", duration=100.0, title="Original")
         layout = LayoutModel(
             name="L",
             show_header=[_line(_field("Show", FieldType.ARCHIVAL))],
-            recording_body=[_line(_field("Title", FieldType.ARCHIVAL))],
+            video_body=[_line(_field("Title", FieldType.ARCHIVAL))],
         )
         groups = [ShowGroup(show_name="S", recordings=[rec])]
         resolver.resolve(layout, groups)
@@ -631,7 +683,7 @@ class TestComprehensiveScenario:
                     _field("Country", FieldType.ARCHIVAL),
                 ),
             ],
-            recording_body=[
+            video_body=[
                 _line(
                     _text("Format: "),
                     _field("Extension", FieldType.TECHNICAL),

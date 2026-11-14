@@ -30,6 +30,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bootleg_catalog import __version__
+from bootleg_catalog.core.debug_report import build_debug_report
 from bootleg_catalog.core.export_session import ExportSessionError
 from bootleg_catalog.core.export_session_service import (
     ExportSessionService,
@@ -46,7 +48,11 @@ from bootleg_catalog.core.multi_part import aggregate_parts, apply_resolutions
 from bootleg_catalog.core.recent_sessions import RecentSessions
 from bootleg_catalog.core.rip_scanner import RipScanResult
 from bootleg_catalog.core.session_store import SessionStoreError
-from bootleg_catalog.core.settings_service import load_settings, save_settings
+from bootleg_catalog.core.settings_service import (
+    SETTINGS_FILE,
+    load_settings,
+    save_settings,
+)
 from bootleg_catalog.models.export_recording import ExportRecording
 from bootleg_catalog.ui.dialogs.about_dialog import AboutDialog
 from bootleg_catalog.ui.dialogs.divergence_resolution_dialog import (
@@ -69,7 +75,7 @@ from bootleg_catalog.ui.widgets.recording_table_model import RecordingTableModel
 from bootleg_catalog.ui.workers.probe_worker import ProbeWorker
 from bootleg_catalog.ui.workers.rip_scan_worker import BatchProbeWorker, RipScanWorker
 from bootleg_catalog.utils.logging import get_logger
-from bootleg_catalog.utils.paths import format_file_size
+from bootleg_catalog.utils.paths import app_data_dir, format_file_size
 
 # Characters forbidden in Windows filenames (also problematic on other
 # OSes when files are moved across).
@@ -338,6 +344,11 @@ class ExportPreviewWindow(QMainWindow):
 
         help_menu = self.menuBar().addMenu("Help")
         help_menu.addAction(self._action("About", self._on_about))
+        help_menu.addAction(
+            self._action(
+                "Generate Debug Report", self._on_generate_debug_report,
+            ),
+        )
 
     def _action(self, text: str, slot, shortcut=None) -> QAction:
         action = QAction(text, self)
@@ -533,6 +544,41 @@ class ExportPreviewWindow(QMainWindow):
 
     def _on_about(self) -> None:
         AboutDialog(self).exec()
+
+    def _on_generate_debug_report(self) -> None:
+        """Write a JSON support report for the current session (Help menu).
+
+        Mirrors the export flows: file dialog first, then build and
+        write inside one try so no exception escapes the slot; failures
+        are logged and shown.  The report itself is pure data (see
+        :func:`build_debug_report`); the real settings path is only
+        looked up here, never in tests.
+        """
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Generate Debug Report",
+            "bootleg-debug-report.json",
+            "JSON (*.json)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            report = build_debug_report(
+                version=__version__,
+                settings=load_settings(),
+                layout=self._service.layout,
+                recordings=self._service.session.recordings,
+                settings_path=app_data_dir() / SETTINGS_FILE,
+                session_path=self._current_path,
+            )
+            Path(path).write_text(report, encoding="utf-8")
+        except Exception as exc:
+            get_logger().warning("Debug report failed: %s", exc)
+            QMessageBox.warning(self, "Debug Report Error", str(exc))
+            return
+        QMessageBox.information(self, "Debug Report", f"Wrote to:\n{path}")
 
     def _on_settings(self) -> None:
         """Open the Settings dialog; save on accept (no restart needed).

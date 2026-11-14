@@ -396,6 +396,24 @@ class TestBoldItalicMarkers:
         assert elems[1].style is not None
         assert elems[1].style.bold is True
 
+    def test_bold_marker_wrapping_field_only(self) -> None:
+        """`**[Show]**` → the field element itself carries style.bold True.
+
+        The visual-review input (Bug 2): a bold marker pair wrapping a
+        bare archival field must stamp the field, not just surrounding
+        text.
+        """
+        result = parse_layout_lines("**[Show]**")
+        assert len(result) == 1
+        elems = result[0].elements
+        assert len(elems) == 1
+        elem = elems[0]
+        assert elem.kind == "field"
+        assert elem.field_type == FieldType.ARCHIVAL
+        assert elem.content == "Show"
+        assert elem.style is not None
+        assert elem.style.bold is True
+
     def test_styled_text_round_trips(self) -> None:
         """format(parse(t)) == t for well-formed bold/italic text."""
         text = "**bold** and *it*"
@@ -475,6 +493,25 @@ class TestHighlightAndColourMarkers:
         assert elem.style.italic is False
         assert format_layout_lines(result) == "==text=="
 
+    def test_double_equals_long_text_parses_with_highlight(self) -> None:
+        """The visual-review line (Bug 1) keeps its highlight through parse.
+
+        ``==.mp4, 318x238, 1:10:10 (Notes:)==`` parses to one text
+        element with the default highlight colour and round-trips
+        byte-identically through the formatter.
+        """
+        text = "==.mp4, 318x238, 1:10:10 (Notes:)=="
+        result = parse_layout_lines(text)
+        assert len(result) == 1
+        elems = result[0].elements
+        assert len(elems) == 1
+        elem = elems[0]
+        assert elem.kind == "text"
+        assert elem.content == ".mp4, 318x238, 1:10:10 (Notes:)"
+        assert elem.style is not None
+        assert elem.style.highlight_color == "#FFFF00"
+        assert format_layout_lines(result) == text
+
     def test_mark_opens_custom_highlight(self) -> None:
         """`[mark=#FF0000]text[/mark]` → highlight #FF0000."""
         result = parse_layout_lines("[mark=#FF0000]text[/mark]")
@@ -522,6 +559,43 @@ class TestHighlightAndColourMarkers:
         assert elems[0].style is None
         # Formatting re-emits it verbatim, and re-parsing stays literal.
         assert format_layout_lines(result) == "==unclosed"
+
+
+# ---------------------------------------------------------------------------
+# Style serialisation tests (visual review, Bug 2)
+# ---------------------------------------------------------------------------
+
+class TestStyleSerialisation:
+    def test_to_dict_includes_style_dictionary(self) -> None:
+        """LayoutElement.to_dict() writes the "style" dict to the payload.
+
+        The saved JSON must contain ``"style": {"bold": true}`` for a
+        bold element — the serialised model is what the user inspects,
+        and a dropped "style" key would lose bold/italic/highlight on
+        reload.
+        """
+        elem = LayoutElement(
+            kind="field", content="Show",
+            field_type=FieldType.ARCHIVAL,
+            style=ElementStyle(bold=True),
+        )
+        d = elem.to_dict()
+        assert d["kind"] == "field"
+        assert d["content"] == "Show"
+        assert "style" in d
+        assert d["style"]["bold"] is True
+
+    def test_from_dict_restores_style(self) -> None:
+        """from_dict() round-trips the serialised style back intact."""
+        elem = LayoutElement(
+            kind="field", content="Show",
+            field_type=FieldType.ARCHIVAL,
+            style=ElementStyle(bold=True),
+        )
+        restored = LayoutElement.from_dict(elem.to_dict())
+        assert restored.style is not None
+        assert restored.style.bold is True
+        assert restored == elem
 
 
 # ---------------------------------------------------------------------------

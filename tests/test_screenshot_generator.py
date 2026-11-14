@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import random
 from pathlib import Path
 from unittest.mock import patch
@@ -11,12 +12,40 @@ import pytest
 from bootleg_catalog.core.screenshot_generator import (
     ScreenshotError,
     ScreenshotPlan,
+    _screenshot_dir,
+    cleanup_orphaned_screenshot_dirs,
     generate_screenshots,
     generate_screenshots_for_recording,
     random_timestamps,
 )
 from bootleg_catalog.models.export_recording import ExportRecording
 from bootleg_catalog.utils.ffmpeg import ProbeResult
+
+
+def _hash16(path: Path) -> str:
+    """The 16-char directory name the generator derives from a source.
+
+    Deliberately re-implements the spec formula (SHA-256 of the
+    resolved path, first 16 hex chars) instead of trusting the private
+    helper everywhere, so these tests pin the contract.
+    """
+    return hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:16]
+
+
+@pytest.fixture()
+def fake_app_data(tmp_path: Path) -> Path:
+    """Redirect app_data_dir() into tmp_path.
+
+    Generated stills now live under the per-user app-data directory;
+    tests must never touch the real one.
+    """
+    root = tmp_path / "appdata"
+    root.mkdir()
+    with patch(
+        "bootleg_catalog.core.screenshot_generator.app_data_dir",
+        return_value=root,
+    ):
+        yield root
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +100,9 @@ class TestRandomTimestamps:
 
 
 class TestGenerateScreenshots:
-    def test_one_ffmpeg_call_per_timestamp(self, tmp_path: Path) -> None:
+    def test_one_ffmpeg_call_per_timestamp(
+        self, tmp_path: Path, fake_app_data: Path,
+    ) -> None:
         """Three timestamps -> three subprocess calls, each -ss its own."""
         video = tmp_path / "concert.mkv"
         plan = ScreenshotPlan((10.0, 20.0, 30.0))
@@ -93,12 +124,13 @@ class TestGenerateScreenshots:
         assert len(result) == 3
 
     def test_existing_output_refuses_before_running_ffmpeg(
-        self, tmp_path: Path,
+        self, tmp_path: Path, fake_app_data: Path,
     ) -> None:
         """overwrite=False raises before any process is spawned."""
         video = tmp_path / "concert.mkv"
         plan = ScreenshotPlan((10.0,))
-        existing = tmp_path / "concert.screenshot.01.jpg"
+        existing = _screenshot_dir(video) / "01.jpg"
+        existing.parent.mkdir(parents=True, exist_ok=True)
         existing.write_bytes(b"already here")
 
         with patch(
@@ -130,7 +162,7 @@ class TestGenerateScreenshotsForRecording:
         return part1, part2, recording
 
     def test_single_part_recording_behaves_as_before(
-        self, tmp_path: Path,
+        self, tmp_path: Path, fake_app_data: Path,
     ) -> None:
         """1 part: same file, same seeded plan, no probing (regression)."""
         video = tmp_path / "concert.mkv"
@@ -154,10 +186,10 @@ class TestGenerateScreenshotsForRecording:
             cmd = call.args[0]
             assert cmd[cmd.index("-i") + 1] == str(video)
             assert cmd[cmd.index("-ss") + 1] == str(timestamp)
-        assert all(Path(p).parent == tmp_path for p in written)
+        assert all(Path(p).parent == _screenshot_dir(video) for p in written)
 
     def test_two_part_splits_counts_and_runs_part1_then_part2(
-        self, tmp_path: Path,
+        self, tmp_path: Path, fake_app_data: Path,
     ) -> None:
         """5 frames -> 3 from part 1 then 2 from part 2; probe once each."""
         part1, part2, recording = self._two_part(tmp_path)
@@ -183,10 +215,11 @@ class TestGenerateScreenshotsForRecording:
             [call.args[0] for call in mock_probe.call_args_list]
         ) == sorted([str(part1), str(part2)])
 
-    def test_two_part_outputs_stay_next_to_their_own_part(
-        self, tmp_path: Path,
+    def test_two_part_outputs_split_across_the_two_hash_dirs(
+        self, tmp_path: Path, fake_app_data: Path,
     ) -> None:
-        """Part 1 sidecars beside part 1; part 2 restarts at 01."""
+        """Part 1 frames under part 1's hash dir; part 2 restarts at 01
+        under its own."""
         part1, part2, recording = self._two_part(tmp_path)
 
         with patch(
@@ -200,10 +233,117 @@ class TestGenerateScreenshotsForRecording:
             written = generate_screenshots_for_recording(recording, 5)
 
         assert [Path(p).name for p in written] == [
-            "concert.screenshot.01.jpg",
-            "concert.screenshot.02.jpg",
-            "concert.screenshot.03.jpg",
-            "concert2.screenshot.01.jpg",
-            "concert2.screenshot.02.jpg",
+            "01.jpg",
+            "02.jpg",
+            "03.jpg",
+            "01.jpg",
+            "02.jpg",
         ]
-        assert all(Path(p).parent == tmp_path for p in written)
+        assert all(
+            Path(p).parent == _screenshot_dir(part1) for p in written[:3]
+        )
+        assert all(
+            Path(p).parent == _screenshot_dir(part2) for p in written[3:]
+        )
+
+
+# ---------------------------------------------------------------------------
+# App-data storage location and cleanup
+# ---------------------------------------------------------------------------
+
+
+class TestAppDataScreenshotStorage:
+    """Stills live under ``app_data_dir()/screenshots/<hash>/NN.jpg``."""
+
+    def test_outputs_land_under_app_data_not_beside_the_media(
+        self, tmp_path: Path, fake_app_data: Path,
+    ) -> None:
+        """<hash>/NN.jpg under app data; the media folder gains nothing."""
+        media = tmp_path / "media"
+        media.mkdir()
+        video = media / "concert.mkv"
+        video.write_bytes(b"fake video")
+        plan = ScreenshotPlan((10.0, 20.0))
+
+        with patch(
+            "bootleg_catalog.core.screenshot_generator.subprocess.run",
+        ) as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stderr = ""
+            written = generate_screenshots(video, plan)
+
+        assert [Path(p).name for p in written] == ["01.jpg", "02.jpg"]
+        assert all(
+            Path(p).parent == fake_app_data / "screenshots" / _hash16(video)
+            for p in written
+        )
+        assert all(Path(p).is_absolute() for p in written)
+        # The media folder still holds only the media file itself.
+        assert [p.name for p in media.iterdir()] == ["concert.mkv"]
+
+    def test_same_source_reuses_one_hash_dir_across_runs(
+        self, tmp_path: Path, fake_app_data: Path,
+    ) -> None:
+        """Two generations for the same file return identical paths."""
+        video = tmp_path / "concert.mkv"
+        plan = ScreenshotPlan((10.0,))
+
+        runs = []
+        for _ in range(2):
+            with patch(
+                "bootleg_catalog.core.screenshot_generator.subprocess.run",
+            ) as mock_run:
+                mock_run.return_value.returncode = 0
+                mock_run.return_value.stderr = ""
+                runs.append(generate_screenshots(video, plan))
+
+        assert runs[0] == runs[1]
+        parent = Path(runs[0][0]).parent
+        assert parent.parent == fake_app_data / "screenshots"
+        assert len(parent.name) == 16
+
+    def test_two_parts_use_two_different_hash_dirs(
+        self, tmp_path: Path, fake_app_data: Path,
+    ) -> None:
+        """Each part's frames sit under that part's own source hash."""
+        part1 = tmp_path / "concert.mkv"
+        part2 = tmp_path / "concert2.mkv"
+        recording = ExportRecording(
+            source_path=str(part1),
+            parts=(str(part1), str(part2)),
+            duration=7200.0,
+        )
+
+        with patch(
+            "bootleg_catalog.core.screenshot_generator.subprocess.run",
+        ) as mock_run, patch(
+            "bootleg_catalog.core.screenshot_generator.probe",
+        ) as mock_probe:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stderr = ""
+            mock_probe.return_value = ProbeResult(duration=3600.0)
+            written = generate_screenshots_for_recording(recording, 5)
+
+        dir1 = Path(written[0]).parent
+        dir2 = Path(written[3]).parent
+        assert dir1 == fake_app_data / "screenshots" / _hash16(part1)
+        assert dir2 == fake_app_data / "screenshots" / _hash16(part2)
+        assert dir1 != dir2
+
+    def test_cleanup_removes_orphan_dirs_and_keeps_claimed(
+        self, tmp_path: Path, fake_app_data: Path,
+    ) -> None:
+        """Dirs outside keep_hashes go, claimed ones stay, count returns."""
+        shots = fake_app_data / "screenshots"
+        for name in ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc"):
+            (shots / name).mkdir(parents=True)
+            (shots / name / "01.jpg").write_bytes(b"x")
+        (shots / "stray.log").write_bytes(b"not a dir; leave me")
+
+        deleted = cleanup_orphaned_screenshot_dirs({"bbbbbbbbbbbbbbbb"})
+
+        assert deleted == 2
+        assert not (shots / "aaaaaaaaaaaaaaaa").exists()
+        assert not (shots / "cccccccccccccccc").exists()
+        assert (shots / "bbbbbbbbbbbbbbbb" / "01.jpg").exists()
+        assert (shots / "stray.log").exists()

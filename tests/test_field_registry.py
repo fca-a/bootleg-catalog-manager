@@ -123,6 +123,15 @@ class TestTechnicalFieldResolution:
         rec = self._rec()
         assert TECHNICAL_FIELDS["Audio Channels"].resolver(rec) == "2"
 
+    def test_audio_channels_zero_is_unknown(self) -> None:
+        """0 channels is impossible — resolve to None, never a bare "0".
+
+        A broken/silent audio stream makes ffmpeg report ``channels=0``;
+        printing that as "0" put a stray digit in the export.
+        """
+        rec = ExportRecording(source_path="/x.mkv", audio_channels=0)
+        assert TECHNICAL_FIELDS["Audio Channels"].resolver(rec) is None
+
     def test_sample_rate(self) -> None:
         rec = self._rec()
         assert TECHNICAL_FIELDS["Sample Rate"].resolver(rec) == "48000 Hz"
@@ -144,17 +153,17 @@ class TestTechnicalFieldResolution:
 # ---------------------------------------------------------------------------
 
 class TestArchivalFields:
-    """All 15 archival fields must be registered correctly."""
+    """All 16 archival fields must be registered correctly."""
 
     EXPECTED = [
         "Title", "Year", "Date", "Venue", "Location", "Country",
-        "Tour", "Show", "Generation", "Audio Source",
+        "Tour", "Show", "Cast", "Generation", "Audio Source",
         "Video Source", "Master", "Notes", "Description",
         "Trade Status",
     ]
 
     def test_count(self) -> None:
-        assert len(ARCHIVAL_FIELDS) == 15
+        assert len(ARCHIVAL_FIELDS) == 16
 
     def test_all_expected_present(self) -> None:
         for name in self.EXPECTED:
@@ -193,6 +202,7 @@ class TestArchivalFieldResolution:
             master="Yes",
             notes="Test notes",
             description="Test description",
+            cast="Flea, Anthony Kiedis",
         )
         defaults.update(kwargs)
         return ExportRecording(**defaults)
@@ -220,6 +230,9 @@ class TestArchivalFieldResolution:
 
     def test_show(self) -> None:
         assert ARCHIVAL_FIELDS["Show"].resolver(self._rec()) == "Munich '97"
+
+    def test_cast(self) -> None:
+        assert ARCHIVAL_FIELDS["Cast"].resolver(self._rec()) == "Flea, Anthony Kiedis"
 
     def test_generation(self) -> None:
         assert ARCHIVAL_FIELDS["Generation"].resolver(self._rec()) == "1st gen"
@@ -281,6 +294,36 @@ class TestTradeStatusField:
         assert resolved.text == ""
 
 
+class TestCastField:
+    """Cast — archival field resolving the recording's credits."""
+
+    def test_registered_and_resolves(self) -> None:
+        spec = get_field_spec("Cast")
+        assert spec is not None
+        assert spec.category == FieldCategory.ARCHIVAL
+        assert is_archival("Cast")
+
+        rec = ExportRecording(source_path="/x.mkv", cast="Flea, Anthony Kiedis")
+        assert ARCHIVAL_FIELDS["Cast"].resolver(rec) == "Flea, Anthony Kiedis"
+
+        # Unset resolves to the empty string through the field resolver,
+        # like every other optional archival field.
+        from bootleg_catalog.core.field_resolver import FieldResolver
+        from bootleg_catalog.models.layout_model import FieldType, LayoutElement
+
+        element = LayoutElement(
+            kind="field", content="Cast",
+            field_type=FieldType.ARCHIVAL,
+        )
+        empty = ExportRecording(source_path="/x.mkv")
+        resolved, err = FieldResolver().resolve_element(element, rec)
+        assert err is None
+        assert resolved.text == "Flea, Anthony Kiedis"
+        resolved, err = FieldResolver().resolve_element(element, empty)
+        assert err is None
+        assert resolved.text == ""
+
+
 # ---------------------------------------------------------------------------
 # Suggestion fields
 # ---------------------------------------------------------------------------
@@ -336,8 +379,8 @@ class TestUnifiedLookup:
     """get_field_spec and helpers work across all categories."""
 
     def test_total_field_count(self) -> None:
-        # 11 technical + 15 archival + 3 suggestion = 29
-        assert len(ALL_FIELDS) == 29
+        # 11 technical + 16 archival + 3 suggestion = 30
+        assert len(ALL_FIELDS) == 30
 
     def test_get_technical(self) -> None:
         spec = get_field_spec("Duration")
@@ -386,8 +429,9 @@ class TestUnifiedLookup:
 
     def test_all_field_names(self) -> None:
         names = all_field_names()
-        assert len(names) == 29
+        assert len(names) == 30
         assert "Duration" in names
         assert "Show" in names
+        assert "Cast" in names
         assert "Type" in names
         assert "Source" in names

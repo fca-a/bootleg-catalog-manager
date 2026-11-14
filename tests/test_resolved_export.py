@@ -126,7 +126,7 @@ class TestResolvedShowSection:
 
 class TestResolvedExportDocument:
     def test_construction(self) -> None:
-        layout = LayoutModel(name="L", show_header=[], recording_body=[])
+        layout = LayoutModel(name="L", show_header=[], video_body=[])
         doc = ResolvedExportDocument(
             layout=layout,
             show_sections=[],
@@ -137,11 +137,11 @@ class TestResolvedExportDocument:
         assert doc.separator == "\u2500"
 
     def test_separator_none(self) -> None:
-        layout = LayoutModel(name="L", show_header=[], recording_body=[], separator=None)
+        layout = LayoutModel(name="L", show_header=[], video_body=[], separator=None)
         doc = ResolvedExportDocument(layout=layout, show_sections=[], separator=None)
         assert doc.separator is None
 
     def test_layout_preserved(self) -> None:
-        layout = LayoutModel(name="My Layout", show_header=[], recording_body=[])
+        layout = LayoutModel(name="My Layout", show_header=[], video_body=[])
         doc = ResolvedExportDocument(layout=layout, show_sections=[], separator="-")
         assert doc.layout.name == "My Layout"

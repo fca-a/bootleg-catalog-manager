@@ -24,7 +24,7 @@ application never modifies your media files.
 - Layout templates with `{TechnicalField}` and `[ArchivalField]` markers
 - Header and footer bands with text and optional logo images
 - Page setup: A4 / Letter / A3, portrait / landscape, custom margins
-- Configurable background colors for the page, header, footer, body, and screenshots in PDF exports
+- Configurable background colors for the page, header, footer, and screenshots in PDF exports
 - Inline formatting in layouts: bold, italic, highlight, text color
 - `[Screenshot:N]` layout token to place N screenshots at any position
 - Import a folder as a single rip entry (`VIDEO_TS` / `BDMV` folder detection)

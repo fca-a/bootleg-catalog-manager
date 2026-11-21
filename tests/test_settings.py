@@ -59,6 +59,31 @@ class TestAppSettings:
         assert s.ffprobe_path == ""
 
 
+class TestTheme:
+    """UI theme setting (White / Modern / Dark)."""
+
+    @pytest.mark.parametrize("theme", ["white", "modern", "dark"])
+    def test_theme_roundtrips_through_settings_file(
+        self, tmp_path: Path, theme: str,
+    ) -> None:
+        with patch(
+            "bootleg_catalog.core.settings_service.app_data_dir",
+            return_value=tmp_path,
+        ):
+            save_settings(AppSettings(theme=theme))
+            loaded = load_settings()
+        assert loaded.theme == theme
+
+    def test_theme_defaults_and_fallbacks(self) -> None:
+        assert AppSettings().theme == "modern"
+        assert AppSettings(theme="dark").to_dict()["theme"] == "dark"
+        # "light" is the legacy name from the two-theme phase.
+        assert AppSettings.from_dict({"theme": "light"}).theme == "modern"
+        # Hand-edited/corrupt values never leave the UI unstyled.
+        assert AppSettings.from_dict({"theme": "purple"}).theme == "modern"
+        assert AppSettings.from_dict({}).theme == "modern"
+
+
 # ---------------------------------------------------------------------------
 # Suggestion lists
 # ---------------------------------------------------------------------------
@@ -494,6 +519,27 @@ class TestSettingsDialog:
             dlg._on_save()
             mock_accept.assert_called_once()
         assert dlg.settings.ffmpeg_path == str(fake)
+
+    def test_theme_combo_loads_and_saves(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings(theme="dark"))
+        assert dlg._theme_combo.count() == 3
+        assert [
+            dlg._theme_combo.itemText(i) for i in range(3)
+        ] == ["White", "Modern", "Dark"]
+        assert [
+            dlg._theme_combo.itemData(i) for i in range(3)
+        ] == ["white", "modern", "dark"]
+        assert dlg._theme_combo.currentData() == "dark"
+        white_index = dlg._theme_combo.findData("white")
+        assert white_index >= 0
+        dlg._theme_combo.setCurrentIndex(white_index)
+        with patch.object(dlg, "accept") as mock_accept:
+            dlg._on_save()
+            mock_accept.assert_called_once()
+        assert dlg.settings.theme == "white"
 
 
 # ---------------------------------------------------------------------------

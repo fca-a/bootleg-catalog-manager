@@ -50,8 +50,12 @@ from bootleg_catalog.ui.dialogs.rip_metadata_dialog import (
     parse_duration_text,
 )
 from bootleg_catalog.ui.export_preview_window import ExportPreviewWindow
+from bootleg_catalog.ui.theme import apply_theme, theme_notifier
 from bootleg_catalog.ui.widgets.export_preview_widget import (
     PreviewWidget,
+    _CHROME_BAND_PADDING_PX,
+    _CHROME_STANDARD_PT,
+    _CHROME_TOP_MARGIN_PX,
     _render_line,
     page_size_px,
 )
@@ -65,11 +69,12 @@ from PySide6.QtCore import (
     QEvent,
     QItemSelectionModel,
     QObject,
+    QPoint,
     Qt,
     QThread,
     Signal,
 )
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -640,11 +645,39 @@ class TestColouredElements:
         assert label.textFormat() == Qt.TextFormat.RichText
         assert 'style="color:#FF0000;"' in label.text()
 
-    def test_highlight_emits_background_span(self, qt_app) -> None:
-        """A highlighted element carries a background colour span."""
-        _holder, label = self._label_for(ElementStyle(highlight_color="#FFFF00"))
+    def test_highlight_emits_block_div(self, qt_app) -> None:
+        """A fully highlighted line renders as one full-width block div.
+
+        The single highlighted element makes the whole line a block-level
+        ``<div>`` with the background — not a tight inline-block span.
+        """
+        _holder, label = self._label_for(ElementStyle(highlight_color="#f3f4f6"))
         assert label.textFormat() == Qt.TextFormat.RichText
-        assert 'style="background-color:#FFFF00;"' in label.text()
+        assert (
+            '<div style="background-color:#f3f4f6; padding: 8px 12px;'
+            ' margin: 4px 0; width: 100%; box-sizing: border-box;">word</div>'
+        ) in label.text()
+        assert "display:inline-block" not in label.text()
+
+    def test_mixed_line_highlight_keeps_inline_span(self, qt_app) -> None:
+        """A partially highlighted line keeps the per-element span box."""
+        from PySide6.QtGui import QFont
+
+        holder = QWidget()
+        QVBoxLayout(holder)
+        label = _render_line(
+            holder,
+            ResolvedLine(elements=[
+                ResolvedElement(
+                    text="word", style=ElementStyle(highlight_color="#f3f4f6"),
+                ),
+                ResolvedElement(text=" tail"),
+            ]),
+            font=QFont(),
+        )
+        assert 'display:inline-block; background-color:#f3f4f6;' in label.text()
+        assert "padding: 4px 8px;" in label.text()
+        assert label.text().endswith(" tail")
 
     def test_invalid_hex_emits_no_span(self, qt_app) -> None:
         """An invalid colour is ignored: the text stays, no span."""
@@ -680,8 +713,112 @@ class TestColouredElements:
         assert '<span style="color:#FF0000;">red</span>' in html
         # The plain run sits OUTSIDE the span, after its close tag.
         assert html.endswith(" normal")
-        # No label-level colour remains to bleed into unmarked runs.
-        assert label.styleSheet() == ""
+        # The styled run's colour must not bleed into unmarked runs; the
+        # label keeps only the default black plus a transparent fill.
+        sheet = label.styleSheet().lower()
+        assert "#ff0000" not in sheet
+        assert "color: #000000" in sheet
+        assert "background-color: transparent" in sheet
+
+
+class TestGlobalBlockBackground:
+    """PageConfig text / show-header backgrounds wrap every line.
+
+    The configured global background renders the same full-width block
+    div ``==…==`` produces, applied to every line of the matching kind;
+    an explicit highlight nests inside it and keeps its colour.
+    """
+
+    def test_body_line_wraps_in_block_div(self, qt_app) -> None:
+        """A plain line with bg_hex set renders as the full-width div."""
+        holder = QWidget()
+        QVBoxLayout(holder)
+        label = _render_line(
+            holder,
+            ResolvedLine(elements=[ResolvedElement(text="word")]),
+            bg_hex="#f3f4f6",
+        )
+        assert label.textFormat() == Qt.TextFormat.RichText
+        assert (
+            '<div style="background-color:#f3f4f6; padding: 8px 12px;'
+            ' margin: 4px 0; width: 100%; box-sizing: border-box;">word</div>'
+        ) in label.text()
+
+    def test_styled_line_nests_highlight_inside_global_block(
+        self, qt_app,
+    ) -> None:
+        """Explicit highlight nests inside the global block, outer first."""
+        holder = QWidget()
+        QVBoxLayout(holder)
+        label = _render_line(
+            holder,
+            ResolvedLine(elements=[
+                ResolvedElement(
+                    text="marked",
+                    style=ElementStyle(highlight_color="#E5E7EB"),
+                ),
+            ]),
+            bg_hex="#f3f4f6",
+        )
+        text = label.text()
+        outer = (
+            '<div style="background-color:#f3f4f6; padding: 8px 12px;'
+            ' margin: 4px 0; width: 100%; box-sizing: border-box;">'
+        )
+        inner = (
+            '<div style="background-color:#E5E7EB; padding: 8px 12px;'
+            ' margin: 4px 0; width: 100%; box-sizing: border-box;">'
+        )
+        assert outer in text and inner in text
+        assert text.index(outer) < text.index(inner)
+
+    def test_no_global_background_keeps_plain_text(self, qt_app) -> None:
+        """Without bg_hex the unstyled line stays plain text."""
+        holder = QWidget()
+        QVBoxLayout(holder)
+        label = _render_line(
+            holder,
+            ResolvedLine(elements=[ResolvedElement(text="plain")]),
+        )
+        assert label.text() == "plain"
+        assert "background-color" not in label.text()
+        assert "div" not in label.text()
+
+    def test_preview_widget_applies_text_background(self, qt_app) -> None:
+        """The preview flow wraps every recording line in the block div."""
+        layout = _make_layout()
+        layout.page_config = PageConfig(
+            text_background_color="#f3f4f6",
+            body_font="Helvetica",
+        )
+        rec = _make_recording()
+        section = ResolvedShowSection(
+            show_name="Test Show",
+            header_lines=[ResolvedLine(elements=[
+                ResolvedElement(text="Test Show"),
+            ])],
+            recordings=[ResolvedRecording(
+                recording=rec,
+                lines=[ResolvedLine(elements=[ResolvedElement(text="Body line")])],
+            )],
+        )
+        doc = ResolvedExportDocument(
+            layout=layout, show_sections=[section], separator=None,
+        )
+        widget = PreviewWidget()
+        widget.set_document(doc)
+
+        texts = [
+            label.text()
+            for label in widget.findChildren(QLabel)
+            if "Body line" in label.text()
+        ]
+        assert texts, "the body line must render"
+        for text in texts:
+            assert (
+                '<div style="background-color:#f3f4f6; padding: 8px 12px;'
+                ' margin: 4px 0; width: 100%; box-sizing: border-box;">'
+            ) in text
 
 
 class TestHighlightBackgroundHeight:
@@ -744,6 +881,9 @@ class TestHighlightBackgroundHeight:
         from PySide6.QtGui import QPalette
 
         blob = widget.styleSheet().lower()
+        if isinstance(widget, QLabel):
+            # Highlight colours live in the rich-text span, not the sheet.
+            blob += widget.text().lower()
         palette = widget.palette()
         for role in (
             QPalette.ColorRole.Window,
@@ -885,6 +1025,76 @@ class TestPreviewPage:
         assert empty is not None
         assert frames[0] is empty.parentWidget()  # rendered inside the page
 
+    def test_section_title_has_a_transparent_background(self, qt_app) -> None:
+        """The body title is bare text, never a palette-coloured box."""
+        document = _make_chrome_document(None, None, num_recordings=1)
+        document.show_sections[0].header_lines = [
+            _make_resolved_line("FCA Trading List")
+        ]
+        page_config = PageConfig(page_background_color="#F3F4F6")
+        document = replace(
+            document,
+            layout=replace(document.layout, page_config=page_config),
+        )
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(document)
+        widget.resize(1000, 900)
+        widget.show()
+        qt_app.processEvents()
+
+        page = widget.findChild(QFrame, "previewPage")
+        assert page is not None
+        title = next(
+            lbl for lbl in page.findChildren(QLabel)
+            if lbl.text() == "FCA Trading List"
+        )
+        assert "background-color: transparent" in title.styleSheet().lower()
+
+        # Pixel proof: the label's own rect shows the page colour, not a
+        # white/dark palette box stretching to the right of the text.
+        image = page.grab().toImage()
+        x = title.geometry().x() + title.width() - 2
+        y = title.geometry().y() + title.height() // 2
+        assert image.pixelColor(QPoint(x, y)) == QColor("#F3F4F6")
+
+    def test_page_border_is_only_the_thin_page_edge(self, qt_app) -> None:
+        """The page frame declares exactly one 1px #E5E7EB border."""
+        widget = PreviewWidget()
+        sheet = widget.findChild(QFrame, "previewPage").styleSheet().lower()
+        assert sheet.count("border") == 1
+        assert "border: 1px solid #e5e7eb" in sheet
+
+    def test_page_break_rules_are_thin_and_span_the_row(self, qt_app) -> None:
+        """Pagination rules are 1px high and stretch across the marker."""
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(_make_overflowing_document(80))
+        widget.show()
+        widget.resize(1000, 900)
+        qt_app.processEvents()
+
+        marker = widget.findChildren(QWidget, "pageBreakMarker")[0]
+        rules = [
+            frame for frame in marker.findChildren(QFrame)
+            if "#d1d5db" in frame.styleSheet().lower()
+        ]
+        assert len(rules) == 2
+        assert all(rule.height() == 1 for rule in rules)
+        label = next(
+            lbl for lbl in marker.findChildren(QLabel) if "Page" in lbl.text()
+        )
+        spacing = marker.layout().spacing()
+        margins = marker.layout().contentsMargins()
+        assert (
+            sum(rule.width() for rule in rules)
+            + label.width()
+            + 2 * spacing
+            + margins.left()
+            + margins.right()
+            == marker.width()
+        )
+
     def test_width_hint_toggles_with_widget_width(self, qt_app) -> None:
         """The 'maximize' hint shows only while the widget is under 900px wide."""
         widget = PreviewWidget()
@@ -953,7 +1163,7 @@ class TestPreviewHeaderFooter:
         frames = widget.findChildren(QFrame, "previewPage")
         assert frames
         assert "HEADER TEXT" in self._texts(frames[0])
-        band = frames[0].findChild(QWidget, "previewHeader")
+        band = frames[0].findChild(QWidget, "previewChromeBand")
         assert band is not None
         assert "HEADER TEXT" in [lbl.text() for lbl in band.findChildren(QLabel)]
 
@@ -1012,18 +1222,40 @@ class TestPreviewHeaderFooter:
         assert len(frames) >= 2
         for frame in frames:
             assert "FOOT" in self._texts(frame)
-            assert frame.findChild(QWidget, "previewFooter") is not None
+            assert frame.findChild(QWidget, "previewChromeFooter") is not None
 
     def test_no_chrome_config_adds_no_bands(self, qt_app) -> None:
-        """header=None and footer=None -> no previewHeader/previewFooter band."""
+        """header=None and footer=None -> no previewChromeBand/previewChromeFooter band."""
         widget = PreviewWidget()
         widget._zoom_combo.setCurrentText("100%")
         widget.set_document(_make_chrome_document(None, None, num_recordings=80))
 
         frames = widget.findChildren(QFrame, "previewPage")
         assert len(frames) >= 2  # the negative check is not vacuous
-        assert widget.findChildren(QWidget, "previewHeader") == []
-        assert widget.findChildren(QWidget, "previewFooter") == []
+        assert widget.findChildren(QWidget, "previewChromeBand") == []
+        assert widget.findChildren(QWidget, "previewChromeFooter") == []
+
+    def test_header_band_sits_20px_from_page_top(self, qt_app) -> None:
+        """The header band's y is a fixed 20px from the page top.
+
+        A fixed offset — not a centring on the top-margin midline —
+        guarantees the breathing room above the header band.
+        """
+        assert _CHROME_TOP_MARGIN_PX == 20
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(
+            _make_chrome_document(
+                HeaderConfig(enabled=True, center=TextSlot(text="HEADER TEXT")),
+                None,
+            )
+        )
+
+        frames = widget.findChildren(QFrame, "previewPage")
+        assert frames
+        band = frames[0].findChild(QWidget, "previewChromeBand")
+        assert band is not None
+        assert band.y() == _CHROME_TOP_MARGIN_PX
 
 
 class TestPreviewLogoSlots:
@@ -1067,11 +1299,134 @@ class TestPreviewLogoSlots:
 
         frames = widget.findChildren(QFrame, "previewPage")
         assert frames
-        band = frames[0].findChild(QWidget, "previewHeader")
+        band = frames[0].findChild(QWidget, "previewChromeBand")
         assert band is not None
         pixmaps = self._pixmaps(band)
         assert pixmaps
         assert not pixmaps[0].isNull()
+
+    def test_band_height_fits_tallest_slot_and_centres_logo(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        """Band height = max(text, logo) + padding; both are centred."""
+        from PySide6.QtGui import QFontMetrics
+
+        layouts = tmp_path / "layouts"
+        layouts.mkdir()
+        self._make_png(layouts / "test_logo.png")
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        header = HeaderConfig(
+            enabled=True,
+            left=TextSlot(text="TITLE", font_size=17, bold=True),
+            center=LogoSlot(width_mm=15, logo_file="test_logo.png"),
+        )
+        with patch(
+            "bootleg_catalog.core.layout_pdf_exporter.app_data_dir",
+            return_value=tmp_path,
+        ):
+            widget.set_document(_make_chrome_document(header, None))
+
+        band = widget.findChild(QWidget, "previewChromeBand")
+        assert band is not None
+        logo_label = next(
+            lbl for lbl in band.findChildren(QLabel)
+            if lbl.pixmap() is not None and not lbl.pixmap().isNull()
+        )
+        text_label = next(
+            lbl for lbl in band.findChildren(QLabel) if lbl.text() == "TITLE"
+        )
+        logo_h = logo_label.pixmap().height()
+        text_h = QFontMetrics(text_label.font()).height()
+        expected_w = round(15 * 96 / 25.4)  # 15 mm at 96 dpi
+
+        assert abs(logo_label.width() - expected_w) <= 1, (
+            "the logo must honour its configured width_mm"
+        )
+        assert band.height() == max(text_h, logo_h) + 6
+        assert logo_label.hasScaledContents()
+        assert logo_label.height() == logo_h
+        assert logo_label.y() == (band.height() - logo_h) // 2
+        assert text_label.height() == band.height()
+
+    def test_band_height_without_logo_uses_text_line(
+        self, qt_app,
+    ) -> None:
+        """No logo: band height is the text line plus 3px top/bottom."""
+        from PySide6.QtGui import QFontMetrics
+
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        header = HeaderConfig(
+            enabled=True,
+            center=TextSlot(text="HEADER", font_size=17, bold=True),
+        )
+        widget.set_document(_make_chrome_document(header, None))
+
+        band = widget.findChild(QWidget, "previewChromeBand")
+        assert band is not None
+        label = next(
+            lbl for lbl in band.findChildren(QLabel) if lbl.text() == "HEADER"
+        )
+        text_h = QFontMetrics(label.font()).height()
+
+        assert band.height() == text_h + 6
+        assert label.height() == band.height()
+        assert label.alignment() & Qt.AlignmentFlag.AlignVCenter
+
+    def test_logo_only_band_respects_configured_width(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        """A logo-only header keeps the logo's 50 mm width and grows to fit.
+
+        The band must not shrink the logo to the 13 px text line: a
+        square 50 mm logo is ~188 px wide, and the band becomes that
+        height plus padding.
+        """
+        from PIL import Image
+        from PySide6.QtGui import QFont, QFontMetrics
+
+        layouts = tmp_path / "layouts"
+        layouts.mkdir()
+        Image.new("RGB", (400, 400), color=(10, 20, 30)).save(
+            layouts / "square.png", "PNG"
+        )
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        header = HeaderConfig(
+            enabled=True,
+            center=LogoSlot(width_mm=50, logo_file="square.png"),
+        )
+        with patch(
+            "bootleg_catalog.core.layout_pdf_exporter.app_data_dir",
+            return_value=tmp_path,
+        ):
+            widget.set_document(_make_chrome_document(header, None))
+
+        band = widget.findChild(QWidget, "previewChromeBand")
+        assert band is not None
+        logo_label = next(
+            lbl for lbl in band.findChildren(QLabel)
+            if lbl.pixmap() is not None and not lbl.pixmap().isNull()
+        )
+        standard = QFont(widget._body_font_family)
+        standard.setPointSizeF(_CHROME_STANDARD_PT * widget._scale)
+        text_h = QFontMetrics(standard).height()
+
+        expected_w = 50 * 96 / 25.4  # 188.98 px
+        assert abs(logo_label.width() - expected_w) <= 1.0, (
+            "width_mm=50 must produce a ~188 px logo, not the text line"
+        )
+        assert logo_label.width() > text_h
+        assert logo_label.height() == logo_label.width()  # square source
+        assert band.height() == max(text_h, logo_label.height()) + (
+            _CHROME_BAND_PADDING_PX
+        )
+        assert band.height() > text_h + _CHROME_BAND_PADDING_PX, (
+            "the band must expand around the configured logo"
+        )
+        assert logo_label.hasScaledContents()
+        assert logo_label.y() == (band.height() - logo_label.height()) // 2
 
     def test_service_document_logo_renders_end_to_end(
         self, qt_app, tmp_path: Path,
@@ -1104,7 +1459,7 @@ class TestPreviewLogoSlots:
 
         frames = widget.findChildren(QFrame, "previewPage")
         assert frames
-        band = frames[0].findChild(QWidget, "previewHeader")
+        band = frames[0].findChild(QWidget, "previewChromeBand")
         assert band is not None
         pixmaps = self._pixmaps(band)
         assert pixmaps
@@ -1130,7 +1485,7 @@ class TestPreviewLogoSlots:
 
         frames = widget.findChildren(QFrame, "previewPage")
         assert frames
-        band = frames[0].findChild(QWidget, "previewHeader")
+        band = frames[0].findChild(QWidget, "previewChromeBand")
         assert band is not None
         pixmaps = self._pixmaps(band)
         assert pixmaps
@@ -1157,7 +1512,7 @@ class TestPreviewLogoSlots:
 
         frames = widget.findChildren(QFrame, "previewPage")
         assert frames
-        band = frames[0].findChild(QWidget, "previewHeader")
+        band = frames[0].findChild(QWidget, "previewChromeBand")
         assert band is not None
         labels = [lbl.text() for lbl in band.findChildren(QLabel)]
         assert "missing logo" in labels
@@ -1181,7 +1536,7 @@ class TestPreviewLogoSlots:
 
         frames = widget.findChildren(QFrame, "previewPage")
         assert frames
-        band = frames[0].findChild(QWidget, "previewHeader")
+        band = frames[0].findChild(QWidget, "previewChromeBand")
         assert band is not None
         labels = [lbl.text() for lbl in band.findChildren(QLabel)]
         assert "missing logo" in labels
@@ -2248,13 +2603,22 @@ class TestMenuStructure:
             for action in win.menuBar().actions()
             if action.menu() is not None
         }
-        assert list(menus) == ["File", "Help"]
+        assert list(menus) == ["File", "View", "Help"]
         file_texts = [
             a.text() for a in menus["File"].actions() if not a.isSeparator()
         ]
         assert file_texts == [
             "New", "Open\u2026", "Save", "Save As\u2026", "Settings\u2026", "Exit",
         ]
+        view_texts = [
+            a.text() for a in menus["View"].actions() if not a.isSeparator()
+        ]
+        assert view_texts == ["Theme"]
+        theme_menu = menus["View"].actions()[0].menu()
+        assert theme_menu is not None
+        theme_actions = theme_menu.actions()
+        assert [a.text() for a in theme_actions] == ["White", "Modern", "Dark"]
+        assert all(a.isCheckable() for a in theme_actions)
         help_texts = [
             a.text() for a in menus["Help"].actions() if not a.isSeparator()
         ]
@@ -4201,3 +4565,307 @@ class TestGenerateDebugReport:
         mock_data_dir.assert_called_once()
         mock_info.assert_called_once()
         mock_warn.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# View -> Theme
+# ---------------------------------------------------------------------------
+
+
+class TestThemeMenu:
+    def _theme_menu(self, win: ExportPreviewWindow):
+        view_menu = next(
+            action.menu()
+            for action in win.menuBar().actions()
+            if action.menu() is not None and action.text() == "View"
+        )
+        theme_menu = next(
+            a.menu() for a in view_menu.actions() if a.text() == "Theme"
+        )
+        return theme_menu
+
+    def _action(self, win: ExportPreviewWindow, label: str):
+        theme_menu = self._theme_menu(win)
+        return theme_menu, next(
+            a for a in theme_menu.actions() if a.text() == label
+        )
+
+    def test_selecting_dark_saves_and_applies(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        """Choosing Dark persists the choice and restyles immediately."""
+        win = ExportPreviewWindow(_make_service())
+        theme_menu, dark = self._action(win, "Dark")
+        saved: list[AppSettings] = []
+
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.load_settings",
+            return_value=AppSettings(theme="modern"),
+        ) as mock_load, patch(
+            "bootleg_catalog.ui.export_preview_window.save_settings",
+            side_effect=lambda s: saved.append(s),
+        ) as mock_save, patch(
+            "bootleg_catalog.ui.export_preview_window.apply_theme",
+        ) as mock_apply:
+            dark.trigger()
+
+        mock_load.assert_called_once()
+        mock_save.assert_called_once()
+        assert saved and saved[0].theme == "dark"
+        mock_apply.assert_called_once()
+        assert mock_apply.call_args.args[0] is qt_app
+        assert mock_apply.call_args.args[1] == "dark"
+        assert dark.isChecked()
+        assert [a.text() for a in theme_menu.actions() if a.isChecked()] == [
+            "Dark",
+        ]
+
+    def test_selecting_white_saves_and_applies(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        """Choosing White persists the choice and restyles immediately."""
+        win = ExportPreviewWindow(_make_service())
+        theme_menu, white = self._action(win, "White")
+        saved: list[AppSettings] = []
+
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.load_settings",
+            return_value=AppSettings(theme="dark"),
+        ) as mock_load, patch(
+            "bootleg_catalog.ui.export_preview_window.save_settings",
+            side_effect=lambda s: saved.append(s),
+        ) as mock_save, patch(
+            "bootleg_catalog.ui.export_preview_window.apply_theme",
+        ) as mock_apply:
+            white.trigger()
+
+        mock_load.assert_called_once()
+        mock_save.assert_called_once()
+        assert saved and saved[0].theme == "white"
+        mock_apply.assert_called_once()
+        assert mock_apply.call_args.args[0] is qt_app
+        assert mock_apply.call_args.args[1] == "white"
+        assert [a.text() for a in theme_menu.actions() if a.isChecked()] == [
+            "White",
+        ]
+
+    def test_theme_actions_are_mutually_exclusive(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        theme_menu = self._theme_menu(win)
+        actions = {a.text(): a for a in theme_menu.actions()}
+
+        actions["Dark"].setChecked(True)
+        assert [a.text() for a in theme_menu.actions() if a.isChecked()] == [
+            "Dark",
+        ]
+        actions["White"].setChecked(True)
+        assert [a.text() for a in theme_menu.actions() if a.isChecked()] == [
+            "White",
+        ]
+
+
+# ---------------------------------------------------------------------------
+# PreviewWidget theme (desk follows the theme, page stays white)
+# ---------------------------------------------------------------------------
+
+
+class TestPreviewWidgetTheme:
+    """Dark mode darkens the desk but never the PDF page itself."""
+
+    @staticmethod
+    def _desk_styles(widget: PreviewWidget) -> str:
+        return (
+            widget._scroll.styleSheet()
+            + widget._scroll.viewport().styleSheet()
+            + widget._desk.styleSheet()
+        ).lower()
+
+    @staticmethod
+    def _page(widget: PreviewWidget) -> QFrame:
+        page = widget.findChild(QFrame, "previewPage")
+        assert page is not None
+        return page
+
+    def test_dark_darkens_the_desk_and_keeps_the_page_white(self, qt_app) -> None:
+        widget = PreviewWidget()
+        widget.set_theme("dark")
+
+        desk = self._desk_styles(widget)
+        assert "#1e1e1e" in desk
+        assert "#f3f4f6" not in desk
+
+        page = self._page(widget)
+        sheet = page.styleSheet().lower()
+        assert "qframe#previewpage" in sheet
+        assert "background-color: #ffffff" in sheet
+
+    def test_light_themes_keep_the_original_desk(self, qt_app) -> None:
+        widget = PreviewWidget()
+        widget.set_theme("dark")
+        for theme in ("white", "modern"):
+            widget.set_theme(theme)
+            desk = self._desk_styles(widget)
+            assert "#f3f4f6" in desk
+            assert "#1e1e1e" not in desk
+
+    def test_page_text_stays_black_under_the_dark_app_palette(
+        self, qt_app,
+    ) -> None:
+        """Page labels must never inherit the dark theme's light text."""
+        widget = PreviewWidget()
+        original_sheet = qt_app.styleSheet()
+        original_palette = QPalette(qt_app.palette())
+        try:
+            apply_theme(qt_app, "dark")
+            label = widget.findChild(QLabel, "emptyState")
+            assert label is not None
+            sheet = label.styleSheet().lower()
+            assert "color: #000000" in sheet
+            assert "background-color: transparent" in sheet
+        finally:
+            qt_app.setStyleSheet(original_sheet)
+            qt_app.setPalette(original_palette)
+
+    def test_theme_notification_updates_a_live_preview(self, qt_app) -> None:
+        widget = PreviewWidget()
+        theme_notifier.theme_changed.emit("dark")
+        assert "#1e1e1e" in self._desk_styles(widget)
+        theme_notifier.theme_changed.emit("modern")
+        assert "#f3f4f6" in self._desk_styles(widget)
+
+
+class TestPreviewChromeBandColors:
+    """Header/footer bands use the layout colours, never the app palette."""
+
+    @staticmethod
+    def _document(header_color="#F3F4F6", footer_color="#F3F4F6"):
+        header = HeaderConfig(
+            enabled=True, center=TextSlot(text="375 Trois Rivieres")
+        )
+        footer = FooterConfig(enabled=True, center=TextSlot(text="FOOTER"))
+        document = _make_chrome_document(header, footer, num_recordings=1)
+        page_config = PageConfig(
+            header_background_color=header_color,
+            footer_background_color=footer_color,
+        )
+        return replace(
+            document, layout=replace(document.layout, page_config=page_config)
+        )
+
+    @staticmethod
+    def _bands(widget: PreviewWidget) -> tuple[QWidget, QWidget]:
+        page = widget.findChild(QFrame, "previewPage")
+        assert page is not None
+        header = page.findChild(QWidget, "previewChromeBand")
+        footer = page.findChild(QWidget, "previewChromeFooter")
+        assert header is not None
+        assert footer is not None
+        return header, footer
+
+    def test_band_spans_the_full_page_width(self, qt_app) -> None:
+        """Both bands are page chrome: full width, flush with the page."""
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(self._document())
+        page = widget.findChild(QFrame, "previewPage")
+        assert page is not None
+
+        for band in self._bands(widget):
+            assert band.width() == page.width()
+            assert band.x() == 0
+
+    def test_dark_theme_keeps_configured_band_background(self, qt_app) -> None:
+        """#F3F4F6 from page_config wins over the dark Window colour."""
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(self._document())
+        widget.set_theme("dark")
+
+        header, footer = self._bands(widget)
+        for band in (header, footer):
+            sheet = band.styleSheet()
+            assert "QWidget {" in sheet
+            assert "!important" not in sheet
+            assert "#f3f4f6" in sheet.lower()
+
+        # Pixel proof: the band paints the layout colour, not the dark desk.
+        page = widget.findChild(QFrame, "previewPage")
+        image = page.grab().toImage()
+        hx, hy = header.geometry().x(), header.geometry().y()
+        assert image.pixelColor(QPoint(hx + 4, hy + 3)) == QColor("#F3F4F6")
+
+    def test_unset_band_background_falls_back_to_page_white(
+        self, qt_app,
+    ) -> None:
+        """No configured colour -> explicit white fill, never the palette."""
+        document = _make_chrome_document(
+            HeaderConfig(enabled=True, center=TextSlot(text="HEADER")),
+            None,
+            num_recordings=1,
+        )
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(document)
+        widget.set_theme("dark")
+
+        page = widget.findChild(QFrame, "previewPage")
+        band = page.findChild(QWidget, "previewChromeBand")
+        assert band is not None
+        sheet = band.styleSheet()
+        assert "QWidget {" in sheet
+        assert "!important" not in sheet
+        assert "#ffffff" in sheet.lower()
+
+        image = page.grab().toImage()
+        hx, hy = band.geometry().x(), band.geometry().y()
+        assert image.pixelColor(QPoint(hx + 4, hy + 3)) == QColor("#FFFFFF")
+
+    def test_band_text_is_explicit_black(self, qt_app) -> None:
+        """Band labels force black text on a transparent background."""
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(self._document())
+        widget.set_theme("dark")
+
+        header, footer = self._bands(widget)
+        for band in (header, footer):
+            labels = band.findChildren(QLabel)
+            assert labels
+            for label in labels:
+                sheet = label.styleSheet().lower()
+                assert "color: #000000" in sheet
+                assert "!important" not in sheet
+                assert "background-color: transparent" in sheet
+
+    def test_band_paints_its_stylesheet_background(self, qt_app) -> None:
+        """A plain QWidget must opt into WA_StyledBackground to paint QSS."""
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(self._document())
+        header, footer = self._bands(widget)
+        for band in (header, footer):
+            assert band.testAttribute(
+                Qt.WidgetAttribute.WA_StyledBackground
+            )
+
+    def test_band_background_survives_a_global_dark_qss(self, qt_app) -> None:
+        """A blanket QWidget QSS must not repaint the configured band."""
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(self._document())
+        original_sheet = qt_app.styleSheet()
+        original_palette = QPalette(qt_app.palette())
+        try:
+            qt_app.setStyleSheet("QWidget { background-color: #1E1E1E; }")
+            qt_app.processEvents()
+            header, footer = self._bands(widget)
+            page = widget.findChild(QFrame, "previewPage")
+            image = page.grab().toImage()
+            for band in (header, footer):
+                hx, hy = band.geometry().x(), band.geometry().y()
+                assert image.pixelColor(QPoint(hx + 4, hy + 3)) == QColor(
+                    "#F3F4F6"
+                )
+        finally:
+            qt_app.setStyleSheet(original_sheet)
+            qt_app.setPalette(original_palette)

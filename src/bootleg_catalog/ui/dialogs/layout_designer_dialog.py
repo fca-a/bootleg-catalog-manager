@@ -797,6 +797,10 @@ class LayoutDesignerDialog(QDialog):
                 show_header=show_header,
                 video_body=video_body,
                 audio_body=audio_body,
+                # Page Setup edits live in _current_page_config; without
+                # this the preview document would keep the stale copy on
+                # _input_layout and lose e.g. the band background colours.
+                page_config=self._current_page_config,
                 screenshot_config=self._current_screenshot_config,
                 header=self._current_header,
                 footer=self._current_footer,
@@ -831,13 +835,14 @@ class LayoutDesignerDialog(QDialog):
         if result is not None:
             self._current_page_config = result
             self._preview_widget.set_page_config(result)
-        # The screenshot sizing lives in the layout, so the preview only
-        # picks up a change through a rebuilt document.  The
-        # isinstance guard keeps a partially-mocked dialog
-        # from feeding a non-config into the preview.
+        # The screenshot sizing and the band background colours both live
+        # in the preview document, so only a rebuilt document picks them
+        # up.  The isinstance guard keeps a partially-mocked dialog from
+        # feeding a non-config into the preview.
         shot = dialog.result_screenshot_config
         if isinstance(shot, ScreenshotConfig):
             self._current_screenshot_config = shot
+        if result is not None or isinstance(shot, ScreenshotConfig):
             self._update_preview()
 
     # -- Header & Footer ----------------------------------------------------
@@ -1157,7 +1162,7 @@ class PageSetupDialog(QDialog):
         # the border-colour control above: the button text and background
         # show the current colour ("None" when unset).  Left-click picks
         # a colour; right-click clears back to None.  The screenshot
-        # colour belongs to the ScreenshotConfig, the other three to the
+        # colour belongs to the ScreenshotConfig, the other five to the
         # PageConfig — see _on_accept.
         bg_box = QGroupBox("Backgrounds")
         bg_box.setObjectName("backgroundsGroupBox")
@@ -1166,6 +1171,8 @@ class PageSetupDialog(QDialog):
             "page": page_config.page_background_color,
             "header": page_config.header_background_color,
             "footer": page_config.footer_background_color,
+            "text": page_config.text_background_color,
+            "show_header": page_config.show_header_background_color,
             "screenshot": shots.background_color,
         }
         self._bg_buttons: dict[str, QPushButton] = {}
@@ -1173,6 +1180,8 @@ class PageSetupDialog(QDialog):
             ("page", "Page background", "pageBackgroundButton"),
             ("header", "Header background", "headerBackgroundButton"),
             ("footer", "Footer background", "footerBackgroundButton"),
+            ("text", "Text background", "textBackgroundButton"),
+            ("show_header", "Show header background", "showHeaderBackgroundButton"),
             ("screenshot", "Screenshot background", "screenshotBackgroundButton"),
         )):
             bg_layout.addWidget(QLabel(label_text + ":"), row, 0)
@@ -1317,6 +1326,8 @@ class PageSetupDialog(QDialog):
             page_background_color=self._bg_colors["page"],
             header_background_color=self._bg_colors["header"],
             footer_background_color=self._bg_colors["footer"],
+            text_background_color=self._bg_colors["text"],
+            show_header_background_color=self._bg_colors["show_header"],
         )
         self._result_screenshot_config = replace(
             self._initial_screenshots,

@@ -1,0 +1,526 @@
+{
+  "app_version": "1.1.2",
+  "settings": {
+    "ffmpeg_path": "",
+    "ffprobe_path": "",
+    "theme": "dark",
+    "suggestion_lists": {
+      "type": [
+        "Audience",
+        "Broadcast",
+        "Fancam",
+        "Housecam",
+        "Multicam",
+        "Rehearsal",
+        "Soundboard",
+        "Pro-shot",
+        "SuperCut"
+      ],
+      "source": [
+        "Audience",
+        "Blu-ray",
+        "CD",
+        "DAT",
+        "DVD",
+        "FM Broadcast",
+        "TV Broadcast",
+        "VHS",
+        "Vinyl",
+        "Web"
+      ],
+      "quality": [
+        "Unknown",
+        "Excellent",
+        "Very Good",
+        "Good",
+        "Fair",
+        "Poor",
+        "A+",
+        "A",
+        "A-",
+        "B+",
+        "B",
+        "B-",
+        "C+",
+        "C",
+        "C-"
+      ],
+      "trade_status": [
+        "NFT",
+        "NFTF"
+      ]
+    }
+  },
+  "layout": {
+    "name": "FCA",
+    "show_header": [
+      {
+        "elements": [
+          {
+            "kind": "field",
+            "content": "Show",
+            "field_type": "archival",
+            "style": {
+              "font_size": null,
+              "bold": true,
+              "italic": false,
+              "color": null,
+              "highlight_color": null
+            }
+          }
+        ]
+      }
+    ],
+    "video_body": [
+      {
+        "elements": [
+          {
+            "kind": "field",
+            "content": "Show",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": " / "
+          },
+          {
+            "kind": "field",
+            "content": "Date",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": " -  "
+          },
+          {
+            "kind": "field",
+            "content": "Trade Status",
+            "field_type": "archival",
+            "style": {
+              "font_size": null,
+              "bold": false,
+              "italic": false,
+              "color": "#FF0000",
+              "highlight_color": null
+            }
+          },
+          {
+            "kind": "text",
+            "content": " "
+          },
+          {
+            "kind": "field",
+            "content": "Location",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": " ("
+          },
+          {
+            "kind": "field",
+            "content": "Country",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": ") - Master: "
+          },
+          {
+            "kind": "field",
+            "content": "Master",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": ", "
+          },
+          {
+            "kind": "field",
+            "content": "Type",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": ", Quality: "
+          },
+          {
+            "kind": "field",
+            "content": "Quality",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": " / "
+          },
+          {
+            "kind": "field",
+            "content": "Extension",
+            "field_type": "technical"
+          },
+          {
+            "kind": "text",
+            "content": ", "
+          },
+          {
+            "kind": "field",
+            "content": "Resolution",
+            "field_type": "technical"
+          },
+          {
+            "kind": "text",
+            "content": ", "
+          },
+          {
+            "kind": "field",
+            "content": "Duration",
+            "field_type": "technical"
+          },
+          {
+            "kind": "text",
+            "content": " (Notes: "
+          },
+          {
+            "kind": "field",
+            "content": "Notes",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": ")"
+          }
+        ]
+      },
+      {
+        "elements": []
+      },
+      {
+        "elements": [
+          {
+            "kind": "screenshot",
+            "content": "3"
+          }
+        ]
+      }
+    ],
+    "audio_body": [
+      {
+        "elements": [
+          {
+            "kind": "field",
+            "content": "Show",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": " / "
+          },
+          {
+            "kind": "field",
+            "content": "Date",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": " -  "
+          },
+          {
+            "kind": "field",
+            "content": "Trade Status",
+            "field_type": "archival",
+            "style": {
+              "font_size": null,
+              "bold": false,
+              "italic": false,
+              "color": "#FF0000",
+              "highlight_color": null
+            }
+          },
+          {
+            "kind": "text",
+            "content": " "
+          },
+          {
+            "kind": "field",
+            "content": "Location",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": " ("
+          },
+          {
+            "kind": "field",
+            "content": "Country",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": ") - Master: "
+          },
+          {
+            "kind": "field",
+            "content": "Master",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": ", "
+          },
+          {
+            "kind": "field",
+            "content": "Type",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": ", Quality: "
+          },
+          {
+            "kind": "field",
+            "content": "Quality",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": " / "
+          },
+          {
+            "kind": "field",
+            "content": "Extension",
+            "field_type": "technical"
+          },
+          {
+            "kind": "text",
+            "content": ", "
+          },
+          {
+            "kind": "field",
+            "content": "Resolution",
+            "field_type": "technical"
+          },
+          {
+            "kind": "text",
+            "content": ", "
+          },
+          {
+            "kind": "field",
+            "content": "Duration",
+            "field_type": "technical"
+          },
+          {
+            "kind": "text",
+            "content": " (Notes: "
+          },
+          {
+            "kind": "field",
+            "content": "Notes",
+            "field_type": "archival"
+          },
+          {
+            "kind": "text",
+            "content": ")"
+          }
+        ]
+      },
+      {
+        "elements": []
+      },
+      {
+        "elements": [
+          {
+            "kind": "screenshot",
+            "content": "3"
+          }
+        ]
+      }
+    ],
+    "separator": "\u2500",
+    "page_config": {
+      "page_size": "A4",
+      "orientation": "portrait",
+      "width_mm": 210.0,
+      "height_mm": 297.0,
+      "margin_mm": 15.0,
+      "margin_top_mm": 15.0,
+      "margin_right_mm": 15.0,
+      "margin_bottom_mm": 15.0,
+      "margin_left_mm": 15.0,
+      "body_font": "Segoe UI",
+      "header_font": "Segoe UI Black",
+      "page_background_color": null,
+      "header_background_color": "#f3f4f6",
+      "footer_background_color": "#f3f4f6"
+    },
+    "screenshot_config": {
+      "enabled": true,
+      "max_width_px": 260,
+      "max_height_px": 200,
+      "layout": "grid",
+      "photos_per_row": 3,
+      "border_width_px": 0,
+      "border_color": "#CCCCCC",
+      "corner_radius_px": 0,
+      "spacing_px": 0,
+      "align": "center",
+      "background_color": "#f3f4f6"
+    },
+    "header": {
+      "enabled": true,
+      "scope": "first",
+      "center": {
+        "text": "FCA Trading List",
+        "font_size": 17,
+        "bold": true,
+        "color": "#374151",
+        "kind": "text"
+      }
+    },
+    "footer": {
+      "enabled": true,
+      "left": {
+        "text": "FCA - fca.collector@gmail.com - Encora: FCA",
+        "font_size": 9,
+        "bold": false,
+        "color": null,
+        "kind": "text"
+      }
+    }
+  },
+  "recordings": [
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\375 Trois Rivieres\\CdS 375 Trois Rivie\u0300res [bBSdExXs2kc].mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria\\Alegr\u00eda, July 10 1997\\combined.mov",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\DVD Rips\\mkv\\Alegr\u00eda\\Show\\Show.mkv",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria\\Alegr\u00eda Live at S\u00e3o Paulo\\Alegria S\u00e3o Paulo (Part 1).mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria\\Alegria Seoul 2008.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria\\ALEGRIA 2010 AVI\\Alegria El-Paso_01.avi",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria\\Alegr\u00eda - Live at Bilbao (2012).mkv",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria\\Cirque du Soleil_ Alegr\u00eda (Full Show) (2013).mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria\\Alegr\u00eda Final Bow December 29, 2013, Antwerp BE\\ALEGRIA FINAL ANTWERP Part 1.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria\\Last Performance Highlights.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria In a New Light\\ALEGRIA IN A NEW LIGHT \uff0f 2019 proshot highlights MP4 1080p 40\ua78939.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria In a New Light\\Alegria In a New Light Show-AE4_UPXsE-U.mkv",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Alegria In a New Light\\Cirque du Soleil ALEGR\u00cdA em S\u00e3o Paulo\uff1a foi perfeito\uff1f [W1rIHg_BUFY].webm",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Allavita\\ALLAVITA! \uff0f 2015 fancam Expo Milano Italy MP4 480 53\ua78932.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Amaluna\\amaluna.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Amaluna\\Amaluna Prime 1080p Full\\AMALUNA \uff0f 2012 proshot AMAZON PRIME MP4 1080p SUBS 1\ua78948\ua78953.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Amaluna\\Amaluna DVD\\AMALUNA_D1",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Amaluna\\Amaluna 2020\\AMALUNA DVD PART 1 2020 1080p.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Auana\\AUANA \uff0f 2025 fancam highlights MP4 1080p master original 1\ua78908\ua78940.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Auana\\Fotos do iCloud de \u5bae\u91ce\u73e0\u91cc\u5b89\\Fotos do iCloud de \u5bae\u91ce\u73e0\u91cc\u5b89\\IMG_4389.MP4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Axel\\AXEL \uff0f 2020 superCut MP4 298p 2\ua78924\ua78956.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Axel\\Axel Unknown year\\AXEL ACT 1 [ylqCEQKNW4w].mkv",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Bazzar\\Cirque Du Soleil 'Bazzar' 2023 (Act 1 only) (1080p_30fps_VP9-160kbit_Opus).webm",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Bazzar\\BAZZAR \uff0f superCut MKV 1080p 1\ua78931\ua78931.mkv",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Bazzar\\BAZZAR \uff0f 2019 fancam Delhi India MP4 1080p 1\ua78924\ua78910.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Bazzar\\BAZZAR \uff0f 2018 proshot MP4 1080p 1\ua78901\ua78904.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Bazzar\\Bazzae 2022 Sao Paula.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Beatles Love\\Monitor Custom DVD (pre 2016)\\mkv\\LOVE-A1_t00.mkv",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Beatles Love\\Unoficial SuperCut DVD RED (pre 2016 and after)\\VIDEO_TS",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Beatles Love\\THE BEATLES LOVE \uff0f 2023 fancam 720p 1\ua78935\ua78915.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Beatles Love\\THE BEATLES LOVE \uff0f 2024 fancam 1080p 56\ua78911.mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Beatles Love\\The Beatles LOVE (2024).mp4",
+      "is_audio": false
+    },
+    {
+      "source_path": "D:\\Cirque Archive\\Footages_and_Proshots\\Cirque at Sea\\Cosmos\\AT SEA COSMOS \uff0f 2020 fancam highlights MP4 720p 27\ua78938.mp4",
+      "is_audio": false
+    }
+  ],
+  "settings_path": "C:\\Users\\fitub\\AppData\\Local\\BootlegCatalogManager\\settings.json",
+  "session_path": "C:\\Users\\fitub\\Downloads\\FCA.bootleg"
+}

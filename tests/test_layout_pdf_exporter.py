@@ -31,6 +31,8 @@ from PySide6.QtWidgets import QApplication
 from bootleg_catalog.core.field_resolver import ResolvedElement, ResolvedLine
 from bootleg_catalog.core.layout_pdf_exporter import (
     LayoutPDFExportError,
+    _BODY_FONT_SIZE_PT,
+    _HEADER_FONT_SIZE_PT,
     export_layout_pdf,
     resolve_logo_slot,
     resolve_text_slot,
@@ -297,6 +299,20 @@ def _enclosing_style(html: str, marker: str) -> str:
     assert start != -1, f"no styled element contains {marker!r}"
     end = html.index('"', start + len('style="'))
     return html[start + len('style="'):end]
+
+
+def _standard_text_line_height() -> int:
+    """The chrome band's standard line height: body font at 10 pt."""
+    from PySide6.QtGui import QFont, QFontMetrics
+
+    from bootleg_catalog.core.layout_pdf_exporter import (
+        _CHROME_STANDARD_PT,
+        _load_font,
+    )
+
+    font = QFont(_load_font(PageConfig().body_font))
+    font.setPointSizeF(_CHROME_STANDARD_PT)
+    return QFontMetrics(font).height()
 
 
 def _capture_chrome_ops(
@@ -1339,18 +1355,24 @@ class TestHighlightAndColourRendering:
         assert _assert_pdf_created(result) == 1
         assert '<span style="color:#FF0000;">red</span>' in html
 
-    def test_highlighted_element_renders_no_background(
+    def test_highlighted_line_renders_block_div(
         self, tmp_path: Path,
     ) -> None:
-        """An element with highlight_color renders plain — no fill.
+        """A fully highlighted line renders as one full-width <div> block.
 
-        Highlights are abandoned (base-layout pass): ``==…==`` still
-        resolves to text, but it no longer emits a background span.
+        When EVERY element on the line shares the same highlight_color
+        the whole line becomes a block-level ``<div>`` with the
+        background — never a tight inline-block span hugging the text.
+        Inner bold/colour runs keep their own tags inside the block.
         """
         rec = _make_resolved_recording(
             lines=[ResolvedLine(elements=[
                 ResolvedElement(
-                    text="hl", style=ElementStyle(highlight_color="#FFFF00"),
+                    text="375 ", style=ElementStyle(highlight_color="#f3f4f6"),
+                ),
+                ResolvedElement(
+                    text="Trois Rivieres",
+                    style=ElementStyle(highlight_color="#f3f4f6", bold=True),
                 ),
             ])],
         )
@@ -1360,8 +1382,14 @@ class TestHighlightAndColourRendering:
         result, html = _export_capture_html(doc, out_path)
 
         assert _assert_pdf_created(result) == 1
-        assert "hl" in html
-        assert "background-color" not in html
+        assert "Trois Rivieres" in html
+        assert (
+            '<div style="background-color:#f3f4f6; padding: 8px 12px;'
+            ' margin: 4px 0; width: 100%; box-sizing: border-box;">'
+            '375 <b>Trois Rivieres</b></div>'
+        ) in html
+        assert "display:inline-block" not in html
+        assert "padding: 4px 8px;" not in html
 
     def test_colour_run_scoped_to_its_element(self, tmp_path: Path) -> None:
         """[color=#FF0000]red[/color] black: red for the run, then black.
@@ -1459,23 +1487,24 @@ class TestHighlightAndColourRendering:
 # ---------------------------------------------------------------------------
 
 class TestPerElementHighlightBoxes:
-    """Highlights are abandoned: marked runs render as plain text.
+    """Highlights render as per-element padded background boxes.
 
-    Base-layout pass — backgrounds, highlights and page colours are
-    dropped.  These tests pin that a ``highlight_color`` (whether set
-    directly or through ``==…==``) never emits a background, while the
-    marked text still reaches the page.
+    A ``highlight_color`` (whether set directly or through ``==…==``)
+    wraps the marked run in an outermost block-style span: inline-block
+    with padding and margin, so it looks like a box behind the text.
+    A line where EVERY element shares the same highlight_color instead
+    renders as one full-width block-level ``<div>``.
     """
 
-    def test_highlighted_run_renders_text_without_background(
+    def test_highlighted_run_renders_text_with_block_background(
         self, tmp_path: Path,
     ) -> None:
-        """==highlighted== renders its text, with no background span."""
+        """==highlighted== renders its text inside a padded background box."""
         rec = _make_resolved_recording(
             lines=[ResolvedLine(elements=[
                 ResolvedElement(
                     text="highlighted",
-                    style=ElementStyle(highlight_color="#FFFF00"),
+                    style=ElementStyle(highlight_color="#f3f4f6"),
                 ),
             ])],
         )
@@ -1485,7 +1514,11 @@ class TestPerElementHighlightBoxes:
         _result, html = _export_capture_html(doc, out_path)
 
         assert "highlighted" in _document_text(html)
-        assert "background-color" not in html
+        assert (
+            '<div style="background-color:#f3f4f6; padding: 8px 12px;'
+            ' margin: 4px 0; width: 100%; box-sizing: border-box;">'
+            "highlighted</div>"
+        ) in html
 
     def test_plain_line_draws_no_highlight_span(self, tmp_path: Path) -> None:
         """A plain body line renders with no highlight/background span."""
@@ -1505,16 +1538,17 @@ class TestPerElementHighlightBoxes:
     def test_marked_run_keeps_trailing_text(
         self, tmp_path: Path,
     ) -> None:
-        """[mark=#FFFF00]a[/mark] bb cc: the trailing run flows after "a".
+        """[mark=#f3f4f6]a[/mark] bb cc: the trailing run flows after "a".
 
-        The trailing plain run is preserved — dropping the highlight span
-        must not swallow the rest of the line.
+        The background box wraps only the marked run; the trailing plain
+        run must stay outside the span, so the rest of the line cannot
+        inherit the highlight fill.
         """
         rec = _make_resolved_recording(
             lines=[ResolvedLine(elements=[
                 ResolvedElement(
                     text="a",
-                    style=ElementStyle(highlight_color="#FFFF00"),
+                    style=ElementStyle(highlight_color="#f3f4f6"),
                 ),
                 ResolvedElement(text=" bb cc"),
             ])],
@@ -1525,21 +1559,25 @@ class TestPerElementHighlightBoxes:
         _result, html = _export_capture_html(doc, out_path)
 
         assert "a bb cc" in _document_text(html)
-        assert "background-color" not in html
+        assert (
+            '<span style="display:inline-block; background-color:#f3f4f6;'
+            ' padding: 4px 8px; margin: 2px 0;">a</span> bb cc'
+        ) in html
 
     def test_span_nesting_matches_the_preview(self, tmp_path: Path) -> None:
         """Nested style tags nest exactly like the preview's _render_line.
 
-        innermost→outermost: text, ``<b>``/``<i>``, foreground span.  No
-        highlight span (abandoned), so a bold+colour run is just the
-        foreground span around the bold tag.
+        innermost→outermost: text, ``<b>``/``<i>``, foreground span.
+        A bold+colour+highlight run on its own line nests the block
+        div outermost (full-line highlight), matching the preview's
+        rendering.
         """
         rec = _make_resolved_recording(
             lines=[ResolvedLine(elements=[
                 ResolvedElement(
                     text="combo",
                     style=ElementStyle(
-                        bold=True, color="#FF0000", highlight_color="#FFFF00",
+                        bold=True, color="#FF0000", highlight_color="#f3f4f6",
                     ),
                 ),
             ])],
@@ -1550,7 +1588,14 @@ class TestPerElementHighlightBoxes:
         _result, html = _export_capture_html(doc, out_path)
 
         assert '<span style="color:#FF0000;"><b>combo</b></span>' in html
-        assert "background-color" not in html
+        # The full-line highlight block wraps the colour span.
+        assert (
+            '<div style="background-color:#f3f4f6; padding: 8px 12px;'
+            ' margin: 4px 0; width: 100%; box-sizing: border-box;">'
+            '<span style="color:#FF0000;"><b>combo</b></span>'
+            '</div>'
+        ) in html
+        assert "display:inline-block" not in html
 
     def test_highlighted_line_keeps_next_line_on_same_page(
         self, tmp_path: Path,
@@ -1565,7 +1610,7 @@ class TestPerElementHighlightBoxes:
                 ResolvedLine(elements=[
                     ResolvedElement(
                         text="highlighted",
-                        style=ElementStyle(highlight_color="#FFFF00"),
+                        style=ElementStyle(highlight_color="#f3f4f6"),
                     ),
                 ]),
                 ResolvedLine(elements=[ResolvedElement(text="normal")]),
@@ -1581,19 +1626,21 @@ class TestPerElementHighlightBoxes:
         assert "highlighted" in text
         assert "normal" in text
 
-    def test_parsed_highlight_markup_stays_backgroundless(
+    def test_parsed_highlight_markup_reaches_block_box(
         self, tmp_path: Path,
     ) -> None:
-        """==highlight== from the layout parser reaches text, no background.
+        """[mark=#f3f4f6] from the layout parser reaches a padded block box.
 
         Built through ``parse_layout_lines`` + ``FieldResolver`` (the
         production chain), so the marker's path from parser to exporter
-        is pinned end to end — the run resolves but paints nothing.
+        is pinned end to end — the run resolves and wraps its text in
+        a padded inline-block background box carrying the configured
+        colour, not a hardcoded default.
         """
         from bootleg_catalog.core.field_resolver import FieldResolver
         from bootleg_catalog.core.layout_text import parse_layout_lines
 
-        body = parse_layout_lines("plain ==marked== tail")
+        body = parse_layout_lines("plain [mark=#f3f4f6]marked[/mark] tail")
         rec = _make_recording()
         resolver = FieldResolver()
         lines = [resolver.resolve_line(line, rec)[0] for line in body]
@@ -1604,7 +1651,119 @@ class TestPerElementHighlightBoxes:
         _result, html = _export_capture_html(doc, out_path)
 
         assert "marked" in _document_text(html)
-        assert "background-color" not in html
+        assert (
+            '<span style="display:inline-block; background-color:#f3f4f6;'
+            ' padding: 4px 8px; margin: 2px 0;">marked</span>'
+        ) in html
+
+
+# ---------------------------------------------------------------------------
+# Global block backgrounds (PageConfig)
+# ---------------------------------------------------------------------------
+
+class TestGlobalBlockBackground:
+    """page_config.text_background_color / show_header_background_color.
+
+    The global settings wrap every matching line (body text / show
+    header) in a full-width one-cell background table.  QTextDocument
+    ignores padding/margin on ``width: 100%`` divs, so the block is a
+    table: Qt honours the cell padding and the table's bottom margin,
+    keeping blocks apart and the text off the edges.  A block line has
+    no ``<p>`` wrapper (``<p><table>`` is invalid HTML and breaks Qt),
+    and an explicit ==…== highlight nests inside the global block.
+    """
+
+    def test_body_line_renders_full_width_block_table(
+        self, tmp_path: Path,
+    ) -> None:
+        """A configured text background renders the block around the line."""
+        rec = _make_resolved_recording(
+            lines=[ResolvedLine(elements=[ResolvedElement(text="Some text")])],
+        )
+        doc = _make_document(
+            recordings=[rec],
+            page_config=PageConfig(text_background_color="#f3f4f6"),
+        )
+        out_path = tmp_path / "global_text_bg.pdf"
+
+        result, html = _export_capture_html(doc, out_path)
+
+        assert _assert_pdf_created(result) == 1
+        assert (
+            '<table width="100%" cellspacing="0" cellpadding="0" border="0" '
+            'style="background-color: #f3f4f6; margin-bottom: 4px; '
+            'font-family:&quot;Helvetica&quot;; '
+            f"font-size:{_BODY_FONT_SIZE_PT}pt; color:#000000;\">"
+            '<tr><td style="padding: 6px 10px;">Some text</td></tr></table>'
+        ) in html
+        # No <p> wrapper: <p><table> is invalid HTML and breaks Qt.
+        assert "<p" not in html
+
+    def test_show_header_uses_show_header_background(
+        self, tmp_path: Path,
+    ) -> None:
+        """The show header gets its own colour; the body stays plain."""
+        rec = _make_resolved_recording(
+            lines=[ResolvedLine(elements=[ResolvedElement(text="Body text")])],
+        )
+        doc = _make_document(
+            recordings=[rec],
+            page_config=PageConfig(show_header_background_color="#E5E7EB"),
+        )
+        out_path = tmp_path / "global_header_bg.pdf"
+
+        result, html = _export_capture_html(doc, out_path)
+
+        assert _assert_pdf_created(result) == 1
+        assert (
+            '<table width="100%" cellspacing="0" cellpadding="0" border="0" '
+            'style="background-color: #E5E7EB; margin-bottom: 4px; '
+            'page-break-after: avoid; '
+            'font-family:&quot;Helvetica&quot;; font-weight:bold; '
+            f"font-size:{_HEADER_FONT_SIZE_PT}pt; color:#000000;\">"
+            "<tr><td style=\"padding: 6px 10px;\">Test Show</td></tr></table>"
+        ) in html
+        # The body line keeps its plain paragraph, untouched by the
+        # show-header background.
+        assert (
+            '<p style="margin:0; font-family:&quot;Helvetica&quot;; '
+            f"font-size:{_BODY_FONT_SIZE_PT}pt; color:#000000;\">Body text</p>"
+        ) in html
+        assert '<td style="padding: 6px 10px;">Body text' not in html
+
+    def test_explicit_highlight_nests_inside_global_block(
+        self, tmp_path: Path,
+    ) -> None:
+        """An explicit highlight wins per element, inside the global block."""
+        rec = _make_resolved_recording(
+            lines=[ResolvedLine(elements=[
+                ResolvedElement(
+                    text="marked",
+                    style=ElementStyle(highlight_color="#f3f4f6"),
+                ),
+            ])],
+        )
+        doc = _make_document(
+            recordings=[rec],
+            page_config=PageConfig(text_background_color="#E5E7EB"),
+        )
+        out_path = tmp_path / "global_bg_nested.pdf"
+
+        result, html = _export_capture_html(doc, out_path)
+
+        assert _assert_pdf_created(result) == 1
+        outer = (
+            '<table width="100%" cellspacing="0" cellpadding="0" border="0" '
+            'style="background-color: #E5E7EB; margin-bottom: 4px;'
+        )
+        inner = (
+            '<div style="background-color:#f3f4f6; padding: 8px 12px;'
+            ' margin: 4px 0; width: 100%; box-sizing: border-box;">'
+        )
+        assert outer in html and inner in html
+        assert html.index(outer) < html.index(inner), (
+            "the global block wraps; the explicit highlight nests inside it"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1889,6 +2048,206 @@ class TestQtPagination:
                 f"wrapper {index} still straddles a page boundary"
             )
 
+    def test_block_background_padding_keeps_recording_whole(
+        self, tmp_path: Path,
+    ) -> None:
+        """Nested block tables tip a near-boundary recording over the edge.
+
+        Regression: the wrapper extent was taken from the first/last
+        block rect, which stops at the last TEXT block and ignores the
+        padding/margin of the nested block-background table around it.
+        A recording that overflowed the page by only that padding
+        looked like it fit, so no break was inserted and its screenshot
+        row stayed on page 1 while its tail text moved to page 2.
+        Measurement now uses the wrapper table's own geometry
+        (``frameBoundingRect``), which covers every nested table.
+
+        The page is sized so the recording is only ~6 px taller than
+        the space left on page 1 — a break is needed, but only just.
+        """
+        from PySide6.QtGui import QTextTable
+
+        from bootleg_catalog.core.field_resolver import FieldResolver
+        from bootleg_catalog.core.layout_text import parse_layout_lines
+        from bootleg_catalog.core.layout_pdf_exporter import (
+            _AVOID_FORCED_MARKER,
+            _avoid_straddle_breaks,
+            _make_text_document,
+            _measure_wrappers,
+            build_document_html,
+            usable_height_px,
+        )
+
+        def wrapper_frames(document):
+            return [
+                frame for frame in document.rootFrame().childFrames()
+                if isinstance(frame, QTextTable)
+                and frame.rows() == 1 and frame.columns() == 1
+            ]
+
+        def table_has_image(document, frame) -> bool:
+            cell = frame.cellAt(0, 0)
+            limit = cell.lastPosition()
+            block = document.findBlock(cell.firstPosition())
+            while block.isValid() and block.position() < limit:
+                if "\ufffc" in block.text():
+                    return True
+                following = block.next()
+                if following.position() <= block.position():
+                    break
+                block = following
+            return False
+
+        def tail_block(document):
+            block = document.firstBlock()
+            while block.isValid():
+                if block.text() == "Tail one":
+                    return block
+                following = block.next()
+                if following.position() <= block.position():
+                    return None
+                block = following
+            return None
+
+        image = _make_small_png(tmp_path / "edge_shot.png", size=(400, 300))
+        resolver = FieldResolver()
+        shot_rec = _make_resolved_recording(
+            source_path="C:/media/edge.mkv",
+            screenshot_paths=[str(image)],
+        )
+        shot_line = parse_layout_lines("[Screenshot:1]")[0]
+        shot_rec.lines = [
+            resolver.resolve_line(shot_line, shot_rec.recording)[0],
+            ResolvedLine(elements=[ResolvedElement(text="Tail one")]),
+        ]
+        page_config = PageConfig(
+            text_background_color="#F3F4F6",
+            margin_top_mm=11.58,
+            margin_bottom_mm=11.58,
+        )
+        doc = _make_document(
+            recordings=[_make_long_recording(26), shot_rec],
+            page_config=page_config,
+        )
+        html = build_document_html(doc)
+        page_h = float(usable_height_px(page_config))
+
+        # The bug symptom, before the pass: the screenshot row and the
+        # tail text of the SAME recording sit on different pages.
+        unfixed = _make_text_document(html, page_config, page_h)
+        unfixed_layout = unfixed.documentLayout()
+        unfixed_target = wrapper_frames(unfixed)[1]
+        tail = tail_block(unfixed)
+        assert tail is not None
+        tail_page = int(unfixed_layout.blockBoundingRect(tail).top() // page_h)
+        image_pages = {
+            int(unfixed_layout.frameBoundingRect(child).top() // page_h)
+            for child in unfixed_target.childFrames()
+            if table_has_image(unfixed, child)
+        }
+        assert image_pages and tail_page not in image_pages, (
+            "fixture drift: the recording must straddle the page edge"
+        )
+
+        fixed = _avoid_straddle_breaks(html, page_config)
+
+        forced_at = fixed.find(_AVOID_FORCED_MARKER)
+        assert forced_at != -1, (
+            "the nested-table overflow must force a break"
+        )
+        assert fixed.count(_AVOID_FORCED_MARKER) == 1
+        assert fixed.find("Line 025") < forced_at < fixed.find("Tail one"), (
+            "the break must sit on the second recording, not the filler"
+        )
+
+        measured = _make_text_document(fixed, page_config, page_h)
+        layout = measured.documentLayout()
+        target = wrapper_frames(measured)[1]
+        rect = layout.frameBoundingRect(target)
+        top = rect.top()
+        bottom = rect.bottom() - target.frameFormat().bottomMargin()
+        assert int(top // page_h) == int(bottom // page_h), (
+            "the forced recording must lie inside one page"
+        )
+        tail = tail_block(measured)
+        assert tail is not None
+        assert int(layout.blockBoundingRect(tail).top() // page_h) == int(
+            top // page_h
+        ), "the tail text must share its page with the wrapper"
+        for child in target.childFrames():
+            child_rect = layout.frameBoundingRect(child)
+            assert int(child_rect.top() // page_h) == int(top // page_h), (
+                "a screenshot row was orphaned from its recording"
+            )
+
+        wrappers = _measure_wrappers(fixed, page_config)
+        assert wrappers is not None and len(wrappers) == 2
+        for index, (w_top, w_bottom) in enumerate(wrappers):
+            if w_bottom - w_top >= page_h - 3.0:
+                continue  # taller than a page: splits by necessity
+            assert (w_top % page_h) + (w_bottom - w_top) <= page_h, (
+                f"wrapper {index} still straddles a page boundary"
+            )
+
+    def test_wrapper_extent_covers_nested_tables_not_their_margin(
+        self,
+    ) -> None:
+        """Wrapper extents are the table's geometry, padding included.
+
+        The extent must reach past the last text block (the nested
+        block-background table's cell padding and margin belong to the
+        recording) but must stop before the wrapper's own bottom
+        margin, which is the gap to the next recording — a margin
+        crossing a page boundary is whitespace, not a split.
+        """
+        from PySide6.QtGui import QTextTable
+
+        from bootleg_catalog.core.layout_pdf_exporter import (
+            _make_text_document,
+            _measure_layout,
+            build_document_html,
+            usable_height_px,
+        )
+
+        page_config = PageConfig(text_background_color="#F3F4F6")
+        doc = _make_document(page_config=page_config)
+        html = build_document_html(doc)
+        measure = _measure_layout(html, page_config)
+        assert measure is not None and len(measure.wrappers) == 1
+        top, bottom = measure.wrappers[0]
+
+        document = _make_text_document(
+            html, page_config, float(usable_height_px(page_config)),
+        )
+        layout = document.documentLayout()
+        wrapper = next(
+            frame for frame in document.rootFrame().childFrames()
+            if isinstance(frame, QTextTable)
+            and frame.rows() == 1 and frame.columns() == 1
+        )
+        raw = layout.frameBoundingRect(wrapper)
+        margin = wrapper.frameFormat().bottomMargin()
+        assert top == raw.top()
+        assert bottom == raw.bottom() - margin, (
+            "the inter-recording margin must not count as content"
+        )
+        assert margin == 25.0, "the emitted gap is margin-bottom:25px"
+
+        block = document.firstBlock()
+        text_bottom = None
+        while block.isValid():
+            if block.text().strip():
+                text_bottom = layout.blockBoundingRect(block).bottom()
+            following = block.next()
+            if following.position() <= block.position():
+                break
+            block = following
+        assert text_bottom is not None
+        assert bottom > text_bottom, (
+            "the nested block table's padding/margin is part of the "
+            "recording extent"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Screenshot visual config (L15.9.3)
@@ -1971,6 +2330,53 @@ class TestScreenshotVisualConfig:
         )
         assert w_touch > w_gap, "a larger spacing_px must narrow the images"
 
+    def test_screenshot_markup_has_no_whitespace_between_cells(
+        self, tmp_path: Path,
+    ) -> None:
+        """No whitespace around ``<td>``/``<img>``: Qt renders it as a gap.
+
+        Qt's rich-text engine turns markup whitespace (a newline or a
+        space) into a rendered space, so a ``spacing_px`` of 0 would
+        still show a 2-3px gutter between neighbouring screenshots.
+        """
+        paths = [_make_small_png(tmp_path / f"shot{i}.png") for i in range(3)]
+        doc = _screenshot_document(
+            [str(p) for p in paths], n=3,
+            screenshot_config=ScreenshotConfig(spacing_px=0),
+        )
+
+        _result, html = _export_capture_html(doc, tmp_path / "tight_row.pdf")
+
+        assert re.findall(
+            r'<td width="[^"]+" align="center"><img [^>]+></td>', html,
+        ), "every cell must open with its image, without any whitespace"
+        assert html.count("<td width=") == 3
+        assert html.count("</td><td ") == 2, "neighbouring cells must touch"
+        for separator in ("> <", ">\n", "\n<", ">\r\n"):
+            assert separator not in html
+
+    def test_zero_spacing_cells_match_image_width(
+        self, tmp_path: Path,
+    ) -> None:
+        """``spacing_px=0`` sizes each cell to its image, so they touch."""
+        paths = [_make_small_png(tmp_path / f"shot{i}.png") for i in range(3)]
+        doc = _screenshot_document(
+            [str(p) for p in paths], n=3,
+            screenshot_config=ScreenshotConfig(spacing_px=0),
+        )
+
+        _result, html = _export_capture_html(doc, tmp_path / "touch_row.pdf")
+
+        pairs = re.findall(
+            r'<td width="(\d+)" align="center"><img [^>]*width="(\d+)"',
+            html,
+        )
+        assert len(pairs) == 3
+        for cell_w, image_w in pairs:
+            assert int(cell_w) == int(image_w), (
+                "a zero-spacing cell must be exactly as wide as its image"
+            )
+
     def test_border_width_px_renders_no_border(
         self, tmp_path: Path,
     ) -> None:
@@ -2040,14 +2446,15 @@ class TestNoStrayZeros:
 # ---------------------------------------------------------------------------
 
 class TestNoBackgrounds:
-    """Backgrounds never reach the HTML; page chrome fills are painted.
+    """Only highlight boxes reach the HTML; every other fill is painted.
 
-    ``page_background_color`` and the header/footer band colours are
-    painted directly onto every page by the exporter's QPainter (in
-    the margin area for the bands) — they must never appear as CSS in
-    the markup.  ``screenshot_config.background_color`` and body
-    highlights stay dropped entirely: the produced markup must never
-    contain a ``background-color`` declaration at all.
+    A fully highlighted line ships as one full-width block ``<div>``
+    and a per-element ``highlight_color`` ships as a padded
+    inline-block background box, but ``page_background_color`` and the
+    header/footer band colours are painted directly onto every page by
+    the exporter's QPainter (in the margin area for the bands) — they
+    must never appear as CSS in the markup.  ``screenshot_config.background_color``
+    stays dropped entirely.
     """
 
     def test_page_background_color_paints_not_embeds(
@@ -2132,11 +2539,12 @@ class TestNoBackgrounds:
     def test_fully_configured_document_has_no_background_color(
         self, tmp_path: Path,
     ) -> None:
-        """Even a document configuring every colour emits no background.
+        """Only the highlighted run ships a background box in the markup.
 
-        Page, header and screenshot colours plus a highlighted run and a
-        chrome header — every known source of a background — together
-        still produce markup without a single ``background-color``.
+        Page, header and screenshot colours plus a highlighted run and
+        a chrome header — the known sources of a background — together
+        still produce markup whose ONLY ``background-color`` is the
+        highlighted run's box; the painted fills never reach the HTML.
         """
         header = HeaderConfig(
             enabled=True, scope="all", center=TextSlot(text="Chrome"),
@@ -2145,7 +2553,7 @@ class TestNoBackgrounds:
         rec = _make_resolved_recording(
             lines=[ResolvedLine(elements=[
                 ResolvedElement(
-                    text="marked", style=ElementStyle(highlight_color="#FFFF00"),
+                    text="marked", style=ElementStyle(highlight_color="#f3f4f6"),
                 ),
             ])],
             screenshot_paths=paths,
@@ -2162,7 +2570,7 @@ class TestNoBackgrounds:
             video_body=body,
             page_config=PageConfig(
                 page_background_color="#112233",
-                header_background_color="#F3F4F6",
+                header_background_color="#E5E7EB",
             ),
             screenshot_config=ScreenshotConfig(background_color="#445566"),
         )
@@ -2174,10 +2582,14 @@ class TestNoBackgrounds:
             "chrome slots are painted per page, never flowed as markup"
         )
         assert html.count("<img") == 2
-        assert "background-color" not in html, (
-            "backgrounds never ship as CSS — the page/chrome fills are "
-            "painted by the exporter instead"
-        )
+        assert (
+            '<div style="background-color:#f3f4f6; padding: 8px 12px;'
+            ' margin: 4px 0; width: 100%; box-sizing: border-box;">marked</div>'
+        ) in html, "the highlighted run keeps its full-width background block"
+        for colour in ("#112233", "#E5E7EB", "#445566"):
+            assert colour not in html, (
+                f"painted fill {colour} must never ship as CSS"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -2330,6 +2742,31 @@ class TestPDFHeaderFooter:
         )
         assert text_ops["right"].text == "Plain Right"
 
+    def test_header_band_top_offset_is_5mm(self, tmp_path: Path) -> None:
+        """The header band's y is a fixed 5 mm below the page top.
+
+        The band must never sit at the page edge: ``_chrome_ops`` pins
+        the header to ``_CHROME_HEADER_TOP_MARGIN_MM`` of top breathing
+        room rather than centring it on the top margin.
+        """
+        from bootleg_catalog.core.layout_pdf_exporter import (
+            _CHROME_HEADER_TOP_MARGIN_MM,
+            _MM_TO_PX,
+        )
+
+        header = HeaderConfig(
+            enabled=True, scope="all", center=TextSlot(text="Chrome"),
+        )
+        doc = _make_document(header=header)
+        out = tmp_path / "header_offset.pdf"
+
+        _result, _html, bands = _capture_chrome_ops(doc, out)
+
+        assert bands and bands[0]["at_top"] is True
+        band = next(op for op in bands[0]["ops"] if op.kind == "band")
+        assert band.rect[1] == round(_CHROME_HEADER_TOP_MARGIN_MM * _MM_TO_PX)
+        assert band.rect[1] == round(5 * _MM_TO_PX)
+
     def test_footer_renders(self, tmp_path: Path) -> None:
         """An enabled footer resolves its text into the footer band ops."""
         footer = FooterConfig(
@@ -2439,7 +2876,7 @@ class TestPDFLogoSlots:
     def test_header_logo_slot_embeds_image(
         self, tmp_path: Path,
     ) -> None:
-        """A present logo becomes a chrome image op at the configured mm width."""
+        """A present logo keeps its configured mm width in the band."""
         layouts = tmp_path / "layouts"
         layouts.mkdir()
         _make_small_png(layouts / "test_logo.png")
@@ -2447,7 +2884,10 @@ class TestPDFLogoSlots:
             enabled=True,
             center=LogoSlot(width_mm=15, logo_file="test_logo.png"),
         )
-        doc = _make_document(header=header)
+        doc = _make_document(
+            header=header,
+            page_config=PageConfig(header_background_color="#F3F4F6"),
+        )
         out = tmp_path / "header_logo.pdf"
 
         with patch(
@@ -2464,8 +2904,115 @@ class TestPDFLogoSlots:
         ]
         assert len(image_ops) == 1
         assert image_ops[0].path == str(layouts / "test_logo.png")
-        # 15 mm at 96 dpi = 57 px.
-        assert image_ops[0].rect[2] == 57
+        # 15 mm at 96 dpi = 57 px; the 100x50 source halves that height.
+        assert abs(image_ops[0].rect[2] - 57) <= 1
+        assert abs(image_ops[0].rect[3] - 29) <= 1
+        text_h = _standard_text_line_height()
+        band = next(op for op in bands[0]["ops"] if op.kind == "rect")
+        assert band.rect[3] == max(text_h, image_ops[0].rect[3]) + 6
+        # Vertically centred: equal space above and below the image.
+        top = image_ops[0].rect[1] - band.rect[1]
+        bottom = (band.rect[1] + band.rect[3]) - (
+            image_ops[0].rect[1] + image_ops[0].rect[3]
+        )
+        assert abs(top - bottom) <= 1
+
+    def test_logo_only_band_height_is_capped_at_15mm(
+        self, tmp_path: Path,
+    ) -> None:
+        """A 50 mm square logo never pushes the band past 15 mm.
+
+        The band height is hard-clamped to ``_MAX_BAND_H_MM``; a logo
+        taller than the cap's content area is scaled down uniformly
+        (aspect ratio preserved) until it fits, so a huge ``width_mm``
+        cannot eat the page.
+        """
+        from bootleg_catalog.core.layout_pdf_exporter import (
+            _CHROME_BAND_PADDING_PX,
+            _MAX_BAND_H_MM,
+            _MM_TO_PX,
+        )
+
+        layouts = tmp_path / "layouts"
+        layouts.mkdir()
+        _make_small_png(layouts / "square.png", size=(400, 400))
+        header = HeaderConfig(
+            enabled=True,
+            center=LogoSlot(width_mm=50, logo_file="square.png"),
+        )
+        doc = _make_document(
+            header=header,
+            page_config=PageConfig(header_background_color="#F3F4F6"),
+        )
+        out = tmp_path / "logo_only.pdf"
+
+        with patch(
+            "bootleg_catalog.core.layout_pdf_exporter.app_data_dir",
+            return_value=tmp_path,
+        ):
+            result, _html, bands = _capture_chrome_ops(doc, out)
+
+        assert _assert_pdf_created(result) == 1
+        rect_ops = [op for op in bands[0]["ops"] if op.kind == "rect"]
+        image_ops = [op for op in bands[0]["ops"] if op.kind == "image"]
+        assert rect_ops and image_ops
+        max_band_h = round(_MAX_BAND_H_MM * _MM_TO_PX)
+        logo_w, logo_h = image_ops[0].rect[2], image_ops[0].rect[3]
+        assert abs(logo_w - logo_h) <= 1.0, "the square source stays square"
+        assert logo_h <= max_band_h - _CHROME_BAND_PADDING_PX, (
+            "the logo must fit the capped band's content area"
+        )
+        band = rect_ops[0]
+        assert band.rect[3] <= max_band_h, "the band height must never exceed 15 mm"
+        assert band.rect[3] == max_band_h, (
+            "a capped band still fills the full 15 mm allowance"
+        )
+        # Vertically centred: equal space above and below the image.
+        top = image_ops[0].rect[1] - band.rect[1]
+        bottom = (band.rect[1] + band.rect[3]) - (
+            image_ops[0].rect[1] + image_ops[0].rect[3]
+        )
+        assert abs(top - bottom) <= 1
+
+    def test_logo_width_is_capped_at_half_the_page(
+        self, tmp_path: Path,
+    ) -> None:
+        """A huge width_mm is capped at half the page; the band still fits.
+
+        The tall 1:2 source also proves the logo height drives the band
+        once the configured width is honoured.
+        """
+        from bootleg_catalog.core.layout_pdf_exporter import _page_px
+
+        layouts = tmp_path / "layouts"
+        layouts.mkdir()
+        _make_small_png(layouts / "tall.png", size=(200, 400))
+        page_config = PageConfig(header_background_color="#F3F4F6")
+        header = HeaderConfig(
+            enabled=True,
+            center=LogoSlot(width_mm=300, logo_file="tall.png"),
+        )
+        doc = _make_document(header=header, page_config=page_config)
+        out = tmp_path / "logo_capped.pdf"
+
+        with patch(
+            "bootleg_catalog.core.layout_pdf_exporter.app_data_dir",
+            return_value=tmp_path,
+        ):
+            result, _html, bands = _capture_chrome_ops(doc, out)
+
+        assert _assert_pdf_created(result) == 1
+        page_w, _page_h = _page_px(page_config)
+        image = next(op for op in bands[0]["ops"] if op.kind == "image")
+        band = next(op for op in bands[0]["ops"] if op.kind == "rect")
+        assert image.rect[2] <= page_w / 2 + 1, (
+            "the logo width must be capped at half the page"
+        )
+        assert abs(image.rect[2] / image.rect[3] - 0.5) < 0.01
+        text_h = _standard_text_line_height()
+        assert band.rect[3] == max(text_h, image.rect[3]) + 6
+        assert image.rect[1] >= band.rect[1]
+        assert image.rect[1] + image.rect[3] <= band.rect[1] + band.rect[3] + 1
 
     def test_header_missing_logo_file_draws_nothing(
         self, tmp_path: Path,

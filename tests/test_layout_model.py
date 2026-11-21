@@ -330,11 +330,34 @@ class TestScreenshotConfig:
 
 
 # ---------------------------------------------------------------------------
-# Background colours (page / header / footer / screenshot)
+# Background colours (page / header / footer / text / show header /
+# screenshot)
 # ---------------------------------------------------------------------------
 
 class TestBackgroundColors:
     """All background colours round-trip; invalid values → None."""
+
+    def test_text_and_show_header_roundtrip(self) -> None:
+        """The global block backgrounds round-trip; invalid falls back."""
+        pc = PageConfig(
+            text_background_color="#f3f4f6",
+            show_header_background_color="#E5E7EB",
+        )
+        restored = PageConfig.from_dict(pc.to_dict())
+        assert restored.text_background_color == "#f3f4f6"
+        assert restored.show_header_background_color == "#E5E7EB"
+        assert pc == restored
+
+        bad = PageConfig.from_dict({
+            "text_background_color": "red",
+            "show_header_background_color": "#12345",
+        })
+        assert bad.text_background_color is None
+        assert bad.show_header_background_color is None
+        assert PageConfig.from_dict({}).text_background_color is None
+        assert (
+            PageConfig.from_dict({}).show_header_background_color is None
+        )
 
     def test_roundtrip_and_invalid_falls_back_to_none(self) -> None:
         pc = PageConfig(

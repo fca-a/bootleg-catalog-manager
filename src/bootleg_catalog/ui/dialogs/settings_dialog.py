@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -35,6 +36,7 @@ class SettingsDialog(QDialog):
         self._settings = AppSettings(
             ffmpeg_path=settings.ffmpeg_path,
             ffprobe_path=settings.ffprobe_path,
+            theme=settings.theme,
             type_suggestions=list(settings.type_suggestions),
             source_suggestions=list(settings.source_suggestions),
             quality_suggestions=list(settings.quality_suggestions),
@@ -43,6 +45,17 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
+
+        # --- Theme ---
+        layout.addWidget(QLabel("Theme:"))
+        self._theme_combo = QComboBox(self)
+        self._theme_combo.addItem("White", "white")
+        self._theme_combo.addItem("Modern", "modern")
+        self._theme_combo.addItem("Dark", "dark")
+        current_theme = self._theme_combo.findData(self._settings.theme)
+        if current_theme >= 0:
+            self._theme_combo.setCurrentIndex(current_theme)
+        layout.addWidget(self._theme_combo)
 
         # --- FFmpeg ---
         layout.addWidget(QLabel("FFmpeg executable path (optional):"))
@@ -145,6 +158,7 @@ class SettingsDialog(QDialog):
 
         self._settings.ffmpeg_path = ffmpeg
         self._settings.ffprobe_path = ffprobe
+        self._settings.theme = self._theme_combo.currentData() or "modern"
         self._settings.type_suggestions = self._read_suggestions(self._type_list)
         self._settings.source_suggestions = self._read_suggestions(self._source_list)
         self._settings.quality_suggestions = self._read_suggestions(self._quality_list)

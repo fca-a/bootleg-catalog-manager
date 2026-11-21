@@ -19,6 +19,7 @@ from bootleg_catalog.ui.dialogs.layout_designer_dialog import LayoutDesignerDial
 from bootleg_catalog.ui.dialogs.session_chooser_dialog import SessionChooserDialog
 from bootleg_catalog.ui.dialogs.startup_chooser_dialog import StartupChooserDialog
 from bootleg_catalog.ui.export_preview_window import ExportPreviewWindow
+from bootleg_catalog.ui.theme import apply_theme
 from bootleg_catalog.utils.logging import get_logger, setup_logging
 
 
@@ -27,6 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     logger = get_logger()
     args = sys.argv if argv is None else argv
     app = BootlegCatalogApplication(args)
+    # Saved theme — applied before any window (startup dialogs included).
+    apply_theme(app, load_settings().theme)
 
     # Drop screenshot-cache directories left behind by past
     # sessions.  No session is open yet, so keep_paths is None; this is

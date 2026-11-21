@@ -26,6 +26,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -57,6 +58,7 @@ from bootleg_catalog.models.resolved_export import (
     ResolvedExportDocument,
     ResolvedRecording,
 )
+from bootleg_catalog.ui.theme import current_theme, theme_notifier
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +155,7 @@ def _fit_pixmap_dims(pix_w: int, pix_h: int, max_w: int, max_h: int) -> tuple[in
 # ---------------------------------------------------------------------------
 
 _DESK_COLOR = "#F3F4F6"
+_DESK_DARK_COLOR = "#1E1E1E"
 _PAGE_BORDER_COLOR = "#E5E7EB"
 _DESK_MARGIN_PX = 24          # grey desk padding around the page column
 _FIT_WIDTH_INSET_PX = 8       # Fit Width leaves a sliver of desk at each side
@@ -165,9 +168,12 @@ _CUSTOM_MAX_PCT = 200
 _CUSTOM_STEP_PCT = 5
 _RECORDING_GAP_PX = 4         # spacer between recordings (at 100%)
 _ROW_GAP_PX = 4               # accounted below each flowed content item
-_CHROME_TEXT_COLOR = "#374151"  # header/footer band text (darker than body grey)
 _CHROME_MISSING_COLOR = "#9CA3AF"  # "missing logo" placeholder
 _CHROME_MISSING_FONT_PT = 8.0      # placeholder size, scaled like other chrome
+_CHROME_BAND_PADDING_PX = 6        # 3px breathing room above/below band content
+_CHROME_TOP_MARGIN_PX = 20         # fixed 20px from page top to header band
+_CHROME_CONTENT_GAP_PX = 4         # body text waits 4px past the band bottom
+_CHROME_STANDARD_PT = 10.0         # standard chrome line: a logo never changes it
 
 ZOOM_FIT_WIDTH = "Fit Width"
 ZOOM_100 = "100%"
@@ -206,6 +212,45 @@ def _valid_hex(value) -> str | None:
     return None
 
 
+def _block_bg_wrap(inner_html: str, hex_color: str | None) -> str:
+    """Wrap *inner_html* in the full-width block background div.
+
+    ``hex_color`` is the already-validated ``#RRGGBB``; ``None`` (or an
+    empty string) returns *inner_html* unchanged.  Used for the global
+    ``text_background_color`` / ``show_header_background_color``
+    settings: every line of the matching kind rides in one padded
+    full-width block, exactly like a fully-highlighted line.
+    """
+    if not hex_color:
+        return inner_html
+    return (
+        f'<div style="background-color:{hex_color}; padding: 8px 12px;'
+        f' margin: 4px 0; width: 100%; box-sizing: border-box;">'
+        f"{inner_html}</div>"
+    )
+
+
+def _full_line_highlight(line: ResolvedLine) -> str | None:
+    """Shared highlight colour when EVERY element on *line* carries it.
+
+    Returns the common ``highlight_color`` only when the line is
+    non-empty, every element has a highlight, and they are all identical.
+    A line with mixed or absent highlights returns ``None`` and renders
+    element-by-element instead of as one solid block.
+    """
+    if not line.elements:
+        return None
+    colours: list[str] = []
+    for elem in line.elements:
+        hex_bg = None
+        if elem.style is not None:
+            hex_bg = _valid_hex(getattr(elem.style, "highlight_color", None))
+        if hex_bg is None:
+            return None
+        colours.append(hex_bg)
+    return colours[0] if len(set(colours)) == 1 else None
+
+
 def _make_qcolor(style: ElementStyle | None) -> QColor | None:
     """Extract a QColor from an ElementStyle, or None if no color."""
     if style is None:
@@ -231,6 +276,7 @@ def _render_line(
     *,
     font: QFont | None = None,
     scale: float = 1.0,
+    bg_hex: str | None = None,
 ) -> QLabel:
     """Render a single ResolvedLine as a QLabel inside *parent*'s layout.
 
@@ -238,12 +284,19 @@ def _render_line(
     rich text with ``<b>``/``<i>`` per element, so ``**bold** plain``
     bolds only the marked run.  Per-element foreground (``color``) and
     highlight (``highlight_color``) are drawn as spans that open and
-    close around THAT element only.  Whenever any element is styled,
-    the label-level font/stylesheet never carries colour or emphasis —
-    the spans own it — so an unmarked run cannot inherit the styled
-    run's colour.  Lines with no style at all keep the exact
-    plain-text path.
+    close around THAT element only.  When EVERY element shares the same
+    ``highlight_color``, the whole line is instead wrapped in one
+    full-width block-level ``<div>`` with the background.  A global
+    *bg_hex* (the PageConfig text / show-header background) wraps the
+    line the same way, nesting inside any explicit highlight so the
+    explicit colour still wins per element.  Whenever any element is
+    styled, the label-level font/stylesheet never carries colour or
+    emphasis — the spans own it — so an unmarked run cannot inherit
+    the styled run's colour.  Lines with no style at all keep the
+    exact plain-text path (a global *bg_hex* still wraps them in the
+    block div).
     """
+    full_bg = _full_line_highlight(line)
     text = "".join(elem.text for elem in line.elements)
 
     # Determine dominant style (last element with a style)
@@ -291,8 +344,9 @@ def _render_line(
             if elem.style is not None:
                 # Nesting order, innermost → outermost: the
                 # text, then <b>/<i>, then the foreground span, and the
-                # highlight span is the OUTERMOST wrapper —
-                #   <span style="background-color:#FFFF00;">
+                # highlight span is the OUTERMOST wrapper — block style:
+                #   <span style="display:inline-block; background-color:#f3f4f6;
+                #      padding: 4px 8px; margin: 2px 0;">
                 #     <span style="color:#FF0000;"><b>text</b></span>
                 #   </span>
                 if elem.style.bold:
@@ -303,17 +357,48 @@ def _render_line(
                 if fg:
                     frag = f'<span style="color:{fg};">{frag}</span>'
                 bg = _valid_hex(getattr(elem.style, "highlight_color", None))
-                if bg:
-                    frag = f'<span style="background-color:{bg};">{frag}</span>'
+                if bg and full_bg is None:
+                    # Block-style highlight with padding and margin so it
+                    # looks like a box, not a tight inline highlight.
+                    frag = (
+                        f'<span style="display:inline-block; background-color:{bg};'
+                        f' padding: 4px 8px; margin: 2px 0;">{frag}</span>'
+                    )
             parts.append(frag)
+        joined = "".join(parts)
+        if full_bg is not None:
+            # Fully highlighted line: one full-width block behind
+            # everything.
+            joined = _block_bg_wrap(joined, full_bg)
+        if bg_hex:
+            # Global line background: the same full-width block around
+            # the whole line.  An explicit highlight nests inside, so
+            # its colour still wins for the marked element.
+            joined = _block_bg_wrap(joined, bg_hex)
         label.setTextFormat(Qt.TextFormat.RichText)
-        label.setText("".join(parts))
+        label.setText(joined)
+    elif bg_hex:
+        # No styled element, but the global block background applies to
+        # every line: wrap the escaped plain text in the same div.  Runs
+        # of 2+ spaces are pinned like the PDF's plain path (RichText
+        # collapses them otherwise).
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setText(_block_bg_wrap(
+            escape(text).replace("  ", " &nbsp;"), bg_hex,
+        ))
     else:
         label.setText(text)
 
+    # Page text is default black; a per-line colour still wins when
+    # configured.  The explicit transparent background is essential:
+    # Qt stylesheet polishing marks every label as styled, and a styled
+    # QLabel without a background paints its palette Window colour as a
+    # filled box (dark in the Dark theme) around the text.
     color = _make_qcolor(last_style)
-    if color:
-        label.setStyleSheet(f"color: {color.name()};")
+    label.setStyleSheet(
+        f"color: {color.name() if color else '#000000'};"
+        " background-color: transparent;"
+    )
 
     parent.layout().addWidget(label)  # type: ignore[union-attr]
     return label
@@ -431,6 +516,10 @@ class PreviewWidget(QWidget):
         self._user_chose_zoom = False
         self._pages: list[QFrame] = []
         self._page: QFrame | None = None
+        # The current page's available content height (set by _new_page,
+        # which also raises the page layout's top margin when the header
+        # band overshoots the configured top margin).
+        self._page_content_h: int = 0
         self._header_row: _ChromeRow | None = None
         self._footer_row: _ChromeRow | None = None
         self._header_scope = "all"
@@ -445,9 +534,21 @@ class PreviewWidget(QWidget):
         self._page_background: str | None = None
         self._header_background: str | None = None
         self._footer_background: str | None = None
+        # Body family drives the standard chrome line height (the band
+        # height a logo-only header must use).
+        self._body_font_family: str = ""
         # Slot id -> source image path chosen but not yet copied to the
         # library by LayoutManager.save().
         self._pending_logos: dict[str, Path] = {}
+
+        # The page metaphor: the page is always white with black text,
+        # while the desk around it follows the active application theme.
+        self._desk_color = (
+            _DESK_DARK_COLOR
+            if current_theme(QApplication.instance()) == "dark"
+            else _DESK_COLOR
+        )
+        theme_notifier.theme_changed.connect(self.set_theme)
 
         self._build_chrome()
         self._rebuild()
@@ -471,6 +572,18 @@ class PreviewWidget(QWidget):
         """Replace the page geometry and re-lay-out the current document."""
         self._page_config = page_config
         self._rebuild()
+
+    def set_theme(self, theme_name: str) -> None:
+        """Adapt the desk around the page; the page itself never changes.
+
+        White and Modern keep the original light-grey desk; Dark uses
+        the app's dark window colour.  The page frame stays white with
+        black text in every theme so the preview always matches the PDF.
+        """
+        self._desk_color = (
+            _DESK_DARK_COLOR if theme_name == "dark" else _DESK_COLOR
+        )
+        self._apply_desk_style()
 
     # -- Chrome: toolbar, hint, scroll area, desk --------------------------
 
@@ -515,21 +628,27 @@ class PreviewWidget(QWidget):
         self._scroll.setObjectName("pageScroll")
         self._scroll.setWidgetResizable(True)
         self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self._scroll.setStyleSheet(
-            f"QScrollArea {{ background-color: {_DESK_COLOR}; border: none; }}"
-        )
-        self._scroll.viewport().setStyleSheet(f"background-color: {_DESK_COLOR};")
 
         self._desk = QWidget(self._scroll)
-        self._desk.setStyleSheet(f"background-color: {_DESK_COLOR};")
         self._pages_box = QVBoxLayout(self._desk)
         self._pages_box.setContentsMargins(0, _DESK_MARGIN_PX, 0, _DESK_MARGIN_PX)
         self._pages_box.setSpacing(_DESK_MARGIN_PX)
         self._pages_box.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self._scroll.setWidget(self._desk)
+        self._apply_desk_style()
 
         layout.addWidget(self._scroll, 1)
         self._hint_label.setVisible(self.width() < _NARROW_WIDTH_PX)
+
+    def _apply_desk_style(self) -> None:
+        """Paint the scroll area, its viewport and the desk with one colour."""
+        self._scroll.setStyleSheet(
+            f"QScrollArea {{ background-color: {self._desk_color}; border: none; }}"
+        )
+        self._scroll.viewport().setStyleSheet(
+            f"background-color: {self._desk_color};"
+        )
+        self._desk.setStyleSheet(f"background-color: {self._desk_color};")
 
     # -- Page geometry ------------------------------------------------------
 
@@ -654,6 +773,11 @@ class PreviewWidget(QWidget):
         self._page_background = _valid_hex(bg_config.page_background_color)
         self._header_background = _valid_hex(bg_config.header_background_color)
         self._footer_background = _valid_hex(bg_config.footer_background_color)
+        self._text_background = _valid_hex(bg_config.text_background_color)
+        self._show_header_background = _valid_hex(
+            bg_config.show_header_background_color
+        )
+        self._body_font_family = bg_config.body_font or ""
 
         self._page = self._new_page()
         self._pages.append(self._page)
@@ -675,7 +799,7 @@ class PreviewWidget(QWidget):
                 font = _make_qfont(None, fallback_size=13, scale=scale)
                 if line_idx == len(section.header_lines) - 1:
                     font.setBold(True)
-                self._flow_line(line, font)
+                self._flow_line(line, font, self._show_header_background)
 
             # Recordings
             for rec_idx, resolved_rec in enumerate(section.recordings):
@@ -685,30 +809,51 @@ class PreviewWidget(QWidget):
 
         self._finish_page()
 
-    def _flow_line(self, line: ResolvedLine, font: QFont | None) -> None:
+    def _flow_line(
+        self, line: ResolvedLine, font: QFont | None, bg_hex: str | None = None,
+    ) -> None:
         """Add a resolved line to the current page, breaking if needed.
 
         A line carrying [Screenshot:N] elements is split into
         text runs and screenshot blocks, each rendered in turn.
+        *bg_hex* is the global block background for the line's kind
+        (show header vs body text) when the PageConfig sets one.
         """
         segments = _split_screenshot_segments(line)
         if len(segments) == 1 and segments[0][0] == "text":
-            self._flow_text_line(segments[0][1], font)
+            self._flow_text_line(segments[0][1], font, bg_hex)
             return
         for kind, payload in segments:
             if kind == "text":
-                self._flow_text_line(payload, font)  # type: ignore[arg-type]
+                self._flow_text_line(payload, font, bg_hex)  # type: ignore[arg-type]
             else:
                 self._flow_screenshot_element(payload)  # type: ignore[arg-type]
 
-    def _flow_text_line(self, line: ResolvedLine, font: QFont | None) -> None:
+    def _flow_text_line(
+        self, line: ResolvedLine, font: QFont | None, bg_hex: str | None = None,
+    ) -> None:
         """Render a text-only resolved line as a single label."""
         text = "".join(elem.text for elem in line.elements)
         if font is None:
             font = _line_font(line, scale=self._scale)
         height = _estimate_height_px(text, font, self._content_w)
+        # A full-width block div (padding: 8px 12px; margin: 4px 0) grows
+        # the line box beyond the font metrics — whether it comes from a
+        # full-line highlight or the global block background.
+        if _full_line_highlight(line) is not None or bg_hex:
+            height += 24  # 8px padding + 4px margin, top and bottom
+        elif any(
+            elem.style is not None
+            and _valid_hex(getattr(elem.style, "highlight_color", None))
+            for elem in line.elements
+        ):
+            # Inline block-style highlight spans only grow the line box
+            # a little beyond the font metrics.  The estimate is
+            # approximate, so add the block's vertical footprint to keep
+            # the pagination cursor advancing correctly.
+            height += 12  # 4px padding + 2px margin, top and bottom
         self._ensure_room(height)
-        _render_line(self._page, line, font=font)  # type: ignore[arg-type]
+        _render_line(self._page, line, font=font, bg_hex=bg_hex)  # type: ignore[arg-type]
         self._cursor += height + _ROW_GAP_PX
 
     def _flow_screenshot_element(self, elem: ResolvedElement) -> None:
@@ -799,6 +944,9 @@ class PreviewWidget(QWidget):
         ) is not None
         row = QWidget()
         row.setObjectName("screenshotRow")
+        row.setStyleSheet(
+            "QWidget#screenshotRow { background-color: transparent; }"
+        )
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(0, 0, 0, 0)
         row_layout.setSpacing(config.spacing_px)
@@ -806,6 +954,7 @@ class PreviewWidget(QWidget):
             row_layout.addStretch()
         for pix in scaled:
             label = QLabel()
+            label.setStyleSheet("background-color: transparent;")
             if pix is not None and not pix.isNull():
                 label.setPixmap(pix)
                 label.setFixedSize(pix.width(), pix.height())
@@ -816,6 +965,7 @@ class PreviewWidget(QWidget):
                 label.setWordWrap(True)
                 label.setStyleSheet(
                     f"color: {_SCREENSHOT_PLACEHOLDER_COLOR};"
+                    " background-color: transparent;"
                     f" border: 1px dashed {_SCREENSHOT_PLACEHOLDER_COLOR};"
                 )
                 label.setFixedSize(cell_w, row_h)
@@ -861,8 +1011,9 @@ class PreviewWidget(QWidget):
         label = QLabel(text)
         label.setWordWrap(True)
         label.setFont(font)
-        if color:
-            label.setStyleSheet(f"color: {color};")
+        label.setStyleSheet(
+            f"color: {color or '#000000'}; background-color: transparent;"
+        )
         self._page.layout().addWidget(label)  # type: ignore[union-attr]
         self._cursor += height + _ROW_GAP_PX
 
@@ -872,6 +1023,7 @@ class PreviewWidget(QWidget):
         self._ensure_room(height)
         spacer = QLabel("")
         spacer.setFixedHeight(height)
+        spacer.setStyleSheet("background-color: transparent;")
         self._page.layout().addWidget(spacer)  # type: ignore[union-attr]
         self._cursor += height + _ROW_GAP_PX
 
@@ -883,12 +1035,12 @@ class PreviewWidget(QWidget):
         """
         self._active_recording = resolved_rec.recording
         for line in resolved_rec.lines:
-            self._flow_line(line, None)
+            self._flow_line(line, None, self._text_background)
         self._active_recording = None
 
     def _ensure_room(self, item_height: int) -> None:
         """Start a new page frame when *item_height* would overflow the page."""
-        if self._cursor == 0 or self._cursor + item_height + _ROW_GAP_PX <= self._content_h:
+        if self._cursor == 0 or self._cursor + item_height + _ROW_GAP_PX <= self._page_content_h:
             return
         # "— Page N —" marker in the middle of a rule, then a fresh page.
         self._pages_box.addWidget(self._make_page_break_marker(len(self._pages) + 1))
@@ -923,12 +1075,18 @@ class PreviewWidget(QWidget):
         The frame background is the configured page colour (white when
         none); a configured body colour additionally paints a
         content-column band behind the flowed content.
+
+        The page layout's top margin is raised to clear the header
+        band when the band extends past the configured top margin,
+        so a tall logo can never overlap body text.  The per-page
+        content height is tracked in ``self._page_content_h`` so
+        pagination follows this raised margin.
         """
         page = QFrame()
         page.setObjectName("previewPage")
         page_bg = self._page_background or "#FFFFFF"
         page.setStyleSheet(
-            "#previewPage {"
+            "QFrame#previewPage {"
             f"  background-color: {page_bg};"
             f"  border: 1px solid {_PAGE_BORDER_COLOR};"
             "}"
@@ -952,16 +1110,36 @@ class PreviewWidget(QWidget):
         # Header/footer bands sit in the margin area; the
         # header honours its scope ("first" = page 1 only).
         page_no = len(self._pages) + 1
+        header_band_bottom = 0
         if self._header_row is not None and (
             self._header_scope == "all" or page_no == 1
         ):
-            self._add_chrome_band(
-                page, "previewHeader", self._header_row, at_top=True
+            header_band_bottom = self._add_chrome_band(
+                page, "previewChromeBand", self._header_row, at_top=True
             )
         if self._footer_row is not None:
             self._add_chrome_band(
-                page, "previewFooter", self._footer_row, at_top=False
+                page, "previewChromeFooter", self._footer_row, at_top=False
             )
+
+        # Body flow starts after the band bottom plus a small gap when
+        # the header band overshoots the configured top margin.  The
+        # page layout's top margin is raised so the content cannot sit
+        # underneath the band.
+        content_top = self._margin_top_px
+        wanted = header_band_bottom + _CHROME_CONTENT_GAP_PX
+        if wanted > content_top:
+            content_top = wanted
+            page_layout.setContentsMargins(
+                self._margin_left_px,
+                content_top,
+                self._margin_right_px,
+                self._margin_bottom_px,
+            )
+
+        # The current page's available content height is the space left
+        # between the (possibly raised) top margin and the bottom one.
+        self._page_content_h = max(1, self._page_h - content_top - self._margin_bottom_px)
         return page
 
     def _add_chrome_band(
@@ -971,13 +1149,22 @@ class PreviewWidget(QWidget):
         slots: _ChromeRow,
         *,
         at_top: bool,
-    ) -> None:
+    ) -> int:
         """Draw a header/footer slot band inside *page*'s margin area.
 
-        Absolutely positioned — not part of the page's content layout —
-        centred on the margin midline (top margin for a header, bottom
-        margin for a footer).  Slot anchors: left at the left margin,
+        Returns the band's bottom coordinate (y + band_h) so the caller
+        can reserve space for the body flow.
+
+        Absolutely positioned — not part of the page's content layout.
+        The header sits at a fixed ``_CHROME_TOP_MARGIN_PX`` from the
+        page top; the footer is centred on the bottom-margin midline.
+        Slot anchors: left at the left margin,
         centre on the page centre, right ending at the right margin.
+
+        The band height is the tallest of the standard text line (body
+        font at 10 pt), any larger text slot, and a logo at its
+        configured width (capped at half the page), plus padding.  The
+        logo keeps the user's `width_mm`; the band grows around it.
 
         Text slots become full-cell labels; logo slots
         become fixed-size pixmap labels placed with the same x/y math
@@ -988,7 +1175,8 @@ class PreviewWidget(QWidget):
         # item = ("text", label_text, font) | ("missing", label_text, font)
         #      | ("logo", pixmap)
         items: list[tuple | None] = []
-        heights: list[int] = []
+        text_heights: list[int] = []
+        logo_heights: list[int] = []
         for slot in slots:
             if slot is None:
                 items.append(None)
@@ -1000,12 +1188,17 @@ class PreviewWidget(QWidget):
                 font.setPointSizeF(font_size * self._scale)
                 font.setBold(bold)
                 items.append(("text", text, font))
-                heights.append(QFontMetrics(font).height())
+                text_heights.append(QFontMetrics(font).height())
                 continue
             # ("logo", path | None, width_mm): scale to the target px
             # width (mm→px × zoom), aspect preserved.
             _, path, width_mm = slot
-            target_w = max(1, round(_mm_to_px(width_mm) * self._scale))
+            # Width cap: half the page, so a panoramic logo can never run
+            # across the page.
+            target_w = min(
+                max(1, round(_mm_to_px(width_mm) * self._scale)),
+                max(1, self._page_w // 2),
+            )
             pixmap = QPixmap()
             if path is not None:
                 try:
@@ -1019,34 +1212,64 @@ class PreviewWidget(QWidget):
                     pixmap = QPixmap()      # unreadable → placeholder
             if not pixmap.isNull():
                 items.append(("logo", pixmap))
-                heights.append(pixmap.height())
+                logo_heights.append(pixmap.height())
                 continue
             font = QFont()
             font.setItalic(True)
             font.setPointSizeF(_CHROME_MISSING_FONT_PT * self._scale)
             items.append(("missing", "missing logo", font))
-            heights.append(QFontMetrics(font).height())
-        if not heights:
-            return
+            text_heights.append(QFontMetrics(font).height())
+        if not text_heights and not logo_heights:
+            return 0  # no band created — caller sees no overlap
 
-        band_h = max(heights) + 2
+        # The standard text line is the floor.  A logo keeps the user's
+        # configured width (already capped at half the page when the
+        # pixmap was loaded) and its height comes from the aspect ratio,
+        # so the band grows around it rather than shrinking it to the
+        # text line.
+        standard_font = QFont(self._body_font_family)
+        standard_font.setPointSizeF(_CHROME_STANDARD_PT * self._scale)
+        standard_h = QFontMetrics(standard_font).height()
+        text_h = max([standard_h, *text_heights])
+
+        # Fixed band height: the tallest of the text line and the logos,
+        # plus 3px padding above/below.  It never shrinks a logo below
+        # its configured width.
+        content_h = max([text_h, *logo_heights])
+        band_h = content_h + _CHROME_BAND_PADDING_PX
         if at_top:
-            y = max(0, round(self._margin_top_px / 2 - band_h / 2))
+            # Fixed 20px top margin: breathing room between the page top
+            # and the header band (instead of centering on margin midline).
+            y = _CHROME_TOP_MARGIN_PX
         else:
             y = min(
                 self._page_h - band_h,
                 round(self._page_h - self._margin_bottom_px / 2 - band_h / 2),
             )
 
-        band = QWidget(page)
-        band.setObjectName(object_name)
-        band.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        band.setGeometry(0, y, self._page_w, band_h)
         band_bg = (
             self._header_background if at_top else self._footer_background
         )
-        if band_bg:
-            band.setStyleSheet(f"background-color: {band_bg};")
+        band_bg = band_bg or "#FFFFFF"
+
+        band = QWidget(page)
+        band.setObjectName(object_name)
+        # Plain QWidget ignores a stylesheet background unless it is told
+        # to draw a styled background.  Without this the configured band
+        # colour never reaches the screen.
+        band.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        band.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        # The band is page chrome: it spans the full page width and owns
+        # a fixed height so its fill cannot shrink to the text bounding
+        # box or be stretched by the page layout.
+        band.setFixedWidth(self._page_w)
+        band.setFixedHeight(band_h)
+        band.move(0, y)
+        # The configured layout colour, falling back to page white when
+        # the band has no background of its own.
+        band.setStyleSheet(
+            f"QWidget {{ background-color: {band_bg}; }}"
+        )
 
         anchors = (
             (
@@ -1076,6 +1299,7 @@ class PreviewWidget(QWidget):
                     logo_x = self._page_w - self._margin_right_px - pw
                 label = QLabel(band)
                 label.setPixmap(pixmap)
+                label.setScaledContents(True)
                 label.setFixedSize(pw, ph)
                 # The band is centred on the margin midline, so centring
                 # the label inside it IS the PDF's y = y_center − h/2.
@@ -1085,19 +1309,32 @@ class PreviewWidget(QWidget):
             label = QLabel(text, band)
             label.setFont(font)
             label.setAlignment(alignment | Qt.AlignmentFlag.AlignVCenter)
+            # The page is always white paper, so real band text is always
+            # black.  A transparent background lets the band's own fill
+            # show instead of the label painting a palette box.
+            # Missing-logo placeholders keep their grey to stay visible
+            # as a warning rather than as real content.
             color = (
                 _CHROME_MISSING_COLOR
                 if kind == "missing"
-                else _CHROME_TEXT_COLOR
+                else "#000000"
             )
-            label.setStyleSheet(f"color: {color};")
+            label.setStyleSheet(
+                f"color: {color}; background-color: transparent;"
+            )
             label.setGeometry(x, 0, w, band_h)
+        # The band's bottom coordinate, so the caller can reserve space
+        # for the body flow below it.
+        return y + band_h
 
     @staticmethod
     def _make_page_break_marker(page_number: int) -> QWidget:
         """A horizontal rule interrupted by a centered '— Page N —' label."""
         row = QWidget()
         row.setObjectName("pageBreakMarker")
+        row.setStyleSheet(
+            "QWidget#pageBreakMarker { background-color: transparent; }"
+        )
         layout = QHBoxLayout(row)
         layout.setContentsMargins(48, 0, 48, 0)
         left = QFrame()
@@ -1107,7 +1344,9 @@ class PreviewWidget(QWidget):
         right.setFixedHeight(1)
         right.setStyleSheet("background-color: #D1D5DB;")
         label = QLabel(f"\u2014 Page {page_number} \u2014")
-        label.setStyleSheet("color: #9CA3AF; font-size: 9px;")
+        label.setStyleSheet(
+            "color: #9CA3AF; font-size: 9px; background-color: transparent;"
+        )
         layout.addWidget(left, 1)
         layout.addWidget(label)
         layout.addWidget(right, 1)
@@ -1117,16 +1356,21 @@ class PreviewWidget(QWidget):
         """Show a centered empty-state message inside *parent*'s page."""
         spacer_top = QLabel("")
         spacer_top.setFixedHeight(max(1, round(40 * self._scale)))
+        spacer_top.setStyleSheet("background-color: transparent;")
         parent.layout().addWidget(spacer_top)  # type: ignore[union-attr]
 
         msg = QLabel("No recordings yet. Click + Add Recording to start.")
         msg.setObjectName("emptyState")
         msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
         msg.setWordWrap(True)
+        msg.setStyleSheet(
+            "color: #000000; background-color: transparent;"
+        )
         parent.layout().addWidget(msg)  # type: ignore[union-attr]
 
         spacer_bottom = QLabel("")
         spacer_bottom.setFixedHeight(max(1, round(40 * self._scale)))
+        spacer_bottom.setStyleSheet("background-color: transparent;")
         parent.layout().addWidget(spacer_bottom)  # type: ignore[union-attr]
 
     # -- Resize -------------------------------------------------------------

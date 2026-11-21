@@ -522,6 +522,41 @@ class TestHighlightAndColourMarkers:
         assert elems[0].style.highlight_color == "#FF0000"
         assert format_layout_lines(result) == "[mark=#FF0000]text[/mark]"
 
+    def test_highlight_survives_mixed_line_into_field_element(self) -> None:
+        """`[Show] / ==[Date]==` highlights the field, not the whole line.
+
+        Regression pin: the saved layout JSON must carry the configured
+        highlight on the `[Date]` element, and the formatter must keep
+        the `==` markers so a save/load cycle is lossless.
+        """
+        result = parse_layout_lines("[Show] / ==[Date]==")
+        assert len(result) == 1
+        elems = result[0].elements
+        assert [e.content for e in elems] == ["Show", " / ", "Date"]
+        date_elem = elems[2]
+        assert date_elem.kind == "field"
+        assert date_elem.field_type == FieldType.ARCHIVAL
+        assert date_elem.style is not None
+        assert date_elem.style.highlight_color == "#FFFF00"
+        assert elems[0].style is None, "the [Show] field stays unstyled"
+        assert format_layout_lines(result) == "[Show] / ==[Date]=="
+
+    def test_to_dict_includes_highlight_color(self) -> None:
+        """LayoutElement.to_dict() serialises style.highlight_color."""
+        elem = LayoutElement(
+            kind="text",
+            content="marked",
+            style=ElementStyle(highlight_color="#f3f4f6"),
+        )
+        d = elem.to_dict()
+        assert "style" in d
+        assert d["style"]["highlight_color"] == "#f3f4f6"
+        # The dict is what reaches the layout JSON; loading it back must
+        # restore the colour, not null.
+        loaded = LayoutElement.from_dict(d)
+        assert loaded.style is not None
+        assert loaded.style.highlight_color == "#f3f4f6"
+
     def test_color_opens_foreground_colour(self) -> None:
         """`[color=#00FF00]text[/color]` → foreground #00FF00."""
         result = parse_layout_lines("[color=#00FF00]text[/color]")

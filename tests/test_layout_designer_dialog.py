@@ -733,6 +733,52 @@ class TestPageSetup:
         # Letter landscape = 279 x 216 mm -> 1054 px wide at 96 DPI, 100% zoom.
         assert dlg._preview_widget._page.width() == 1054
 
+    def test_page_setup_background_colours_reach_preview_bands(
+        self, qt_app,
+    ) -> None:
+        """Accepted band colours land in the rebuilt preview document/bands."""
+        layout = _make_layout(
+            header=HeaderConfig(
+                enabled=True, center=TextSlot(text="375 Trois Rivieres")
+            ),
+            footer=FooterConfig(enabled=True, center=TextSlot(text="FOOTER")),
+        )
+        recording = ExportRecording(
+            source_path="C:/test.mkv",
+            extension=".mkv",
+            show="Show",
+            duration=100.0,
+            screenshot_paths=[],
+        )
+        dlg = LayoutDesignerDialog(layout, sample_recordings=[recording])
+        dlg._preview_widget._zoom_combo.setCurrentText("100%")
+
+        configured = PageConfig(
+            header_background_color="#F3F4F6",
+            footer_background_color="#F3F4F6",
+        )
+        with patch(
+            "bootleg_catalog.ui.dialogs.layout_designer_dialog.PageSetupDialog"
+        ) as mock_dialog:
+            mock_dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            mock_dialog.return_value.result_page_config = configured
+            mock_dialog.return_value.result_screenshot_config = (
+                dlg._current_screenshot_config
+            )
+            dlg._on_page_setup()
+
+        preview_doc = dlg._preview_widget._document
+        assert preview_doc.layout.page_config == configured
+        header = dlg._preview_widget.findChild(QWidget, "previewChromeBand")
+        footer = dlg._preview_widget.findChild(QWidget, "previewChromeFooter")
+        assert header is not None
+        assert footer is not None
+        for band in (header, footer):
+            sheet = band.styleSheet()
+            assert "QWidget {" in sheet
+            assert "!important" not in sheet
+            assert "#f3f4f6" in sheet.lower()
+
 
 # ---------------------------------------------------------------------------
 # Page setup screenshots group (L15.8.5)
@@ -809,11 +855,11 @@ class TestPageSetupScreenshots:
 
 
 class TestPageSetupBackgrounds:
-    """PageSetupDialog's Backgrounds group: four swatch buttons."""
+    """PageSetupDialog's Backgrounds group: six swatch buttons."""
 
-    def test_backgrounds_group_four_rows_and_accept(self, qt_app) -> None:
-        """Four swatch buttons exist; picked colours land on the right
-        config — the page three on PageConfig, the screenshot one on
+    def test_backgrounds_group_six_rows_and_accept(self, qt_app) -> None:
+        """Six swatch buttons exist; picked colours land on the right
+        config — the page five on PageConfig, the screenshot one on
         ScreenshotConfig."""
         dialog = PageSetupDialog(PageConfig())
 
@@ -822,6 +868,8 @@ class TestPageSetupBackgrounds:
             "pageBackgroundButton",
             "headerBackgroundButton",
             "footerBackgroundButton",
+            "textBackgroundButton",
+            "showHeaderBackgroundButton",
             "screenshotBackgroundButton",
         ):
             assert dialog.findChild(QPushButton, name) is not None
@@ -831,16 +879,25 @@ class TestPageSetupBackgrounds:
         with patch(
             "bootleg_catalog.ui.dialogs.layout_designer_dialog."
             "QColorDialog.getColor",
-            side_effect=[QColor("#112233"), QColor("#445566")],
+            side_effect=[
+                QColor("#112233"), QColor("#445566"),
+                QColor("#778899"), QColor("#AABBCC"),
+            ],
         ):
             dialog.findChild(QPushButton, "pageBackgroundButton").click()
             dialog.findChild(QPushButton, "screenshotBackgroundButton").click()
+            dialog.findChild(QPushButton, "textBackgroundButton").click()
+            dialog.findChild(QPushButton, "showHeaderBackgroundButton").click()
 
         dialog._on_accept()
 
         assert dialog.result_page_config is not None
         assert dialog.result_page_config.page_background_color == "#112233"
         assert dialog.result_page_config.header_background_color is None
+        assert dialog.result_page_config.text_background_color == "#778899"
+        assert (
+            dialog.result_page_config.show_header_background_color == "#aabbcc"
+        )
         assert dialog.result_screenshot_config is not None
         assert dialog.result_screenshot_config.background_color == "#445566"
 
@@ -1186,7 +1243,7 @@ class TestLibraryLogoMode:
             }
             dlg._on_edit_header_footer()
 
-        bands = dlg._preview_widget.findChildren(QWidget, "previewHeader")
+        bands = dlg._preview_widget.findChildren(QWidget, "previewChromeBand")
         assert bands
         labels = [lbl.text() for lbl in bands[0].findChildren(QLabel)]
         assert "missing logo" not in labels

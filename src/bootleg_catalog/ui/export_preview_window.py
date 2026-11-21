@@ -12,9 +12,10 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QThread, Qt, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -70,6 +71,7 @@ from bootleg_catalog.ui.dialogs.rip_metadata_dialog import (
 )
 from bootleg_catalog.ui.dialogs.screenshot_manager_dialog import ScreenshotManagerDialog
 from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+from bootleg_catalog.ui.theme import apply_theme, current_theme
 from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
 from bootleg_catalog.ui.widgets.recording_table_model import RecordingTableModel
 from bootleg_catalog.ui.workers.probe_worker import ProbeWorker
@@ -342,6 +344,28 @@ class ExportPreviewWindow(QMainWindow):
             self._action("Exit", self.close, QKeySequence.StandardKey.Quit),
         )
 
+        view_menu = self.menuBar().addMenu("View")
+        self._theme_menu = view_menu.addMenu("Theme")
+        self._theme_menu.setObjectName("themeMenu")
+        self._theme_group = QActionGroup(self)
+        self._theme_group.setExclusive(True)
+        self._theme_actions: dict[str, QAction] = {}
+        for name, label in (
+            ("white", "White"),
+            ("modern", "Modern"),
+            ("dark", "Dark"),
+        ):
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.setData(name)
+            action.triggered.connect(
+                lambda _checked=False, theme=name: self._on_theme_selected(theme),
+            )
+            self._theme_group.addAction(action)
+            self._theme_menu.addAction(action)
+            self._theme_actions[name] = action
+        self._sync_theme_actions(current_theme(QApplication.instance()))
+
         help_menu = self.menuBar().addMenu("Help")
         help_menu.addAction(self._action("About", self._on_about))
         help_menu.addAction(
@@ -584,12 +608,33 @@ class ExportPreviewWindow(QMainWindow):
         """Open the Settings dialog; save on accept (no restart needed).
 
         The running service keeps its current ffprobe_path — only new
-        probes pick up a changed value.
+        probes pick up a changed value.  A changed theme is applied
+        immediately, mirroring the View -> Theme menu.
         """
         settings = load_settings()
         dialog = SettingsDialog(settings, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             save_settings(dialog.settings)
+            apply_theme(QApplication.instance(), dialog.settings.theme)
+            self._sync_theme_actions(dialog.settings.theme)
+
+    def _sync_theme_actions(self, theme: str) -> None:
+        """Check the View -> Theme action matching *theme*."""
+        action = self._theme_actions.get(theme)
+        if action is not None:
+            action.setChecked(True)
+
+    def _on_theme_selected(self, theme: str) -> None:
+        """Persist and apply a View -> Theme choice immediately.
+
+        Settings are re-read on every selection so the menu never
+        overwrites unrelated fields saved by the Settings dialog.
+        """
+        settings = load_settings()
+        settings.theme = theme
+        save_settings(settings)
+        apply_theme(QApplication.instance(), theme)
+        self._sync_theme_actions(theme)
 
     @staticmethod
     def _sanitize_display_name(name: str) -> str:

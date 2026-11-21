@@ -229,14 +229,17 @@ class PageConfig:
     Per-side margins override the uniform ``margin_mm`` on that side;
     ``None`` falls back to ``margin_mm``.
 
-    The three optional background colours (``None`` = the exporter's
-    plain white page) paint the whole page, the header band, and the
-    footer band; the fill behind each screenshot is
-    ``ScreenshotConfig.background_color``.  Each is normalised in
-    ``__post_init__``: a valid ``"#RRGGBB"`` is kept, anything else —
-    including a non-None malformed value — falls back to ``None``
-    silently, so a hand-edited or older payload can never break
-    loading.  ``from_dict`` also drops keys this class no longer
+    The five optional background colours (``None`` = no block) paint
+    the whole page, the header band, the footer band, every text line,
+    and the show header lines; the fill behind each screenshot is
+    ``ScreenshotConfig.background_color``.  ``text_background_color``
+    and ``show_header_background_color`` emit a full-width padded block
+    behind the corresponding line in the Preview and the PDF (the same
+    look the ``==…==`` marker produces for a single line).  Each is
+    normalised in ``__post_init__``: a valid ``"#RRGGBB"`` is kept,
+    anything else — including a non-None malformed value — falls back
+    to ``None`` silently, so a hand-edited or older payload can never
+    break loading.  ``from_dict`` also drops keys this class no longer
     defines, so layouts saved before a field was removed still load.
     """
     page_size: str = "A4"              # "A4" | "Letter" | "A3"
@@ -253,6 +256,8 @@ class PageConfig:
     page_background_color: str | None = None
     header_background_color: str | None = None
     footer_background_color: str | None = None
+    text_background_color: str | None = None
+    show_header_background_color: str | None = None
 
     def __post_init__(self) -> None:
         self.width_mm, self.height_mm = page_size_dimensions_mm(
@@ -261,6 +266,10 @@ class PageConfig:
         self.page_background_color = _optional_hex(self.page_background_color)
         self.header_background_color = _optional_hex(self.header_background_color)
         self.footer_background_color = _optional_hex(self.footer_background_color)
+        self.text_background_color = _optional_hex(self.text_background_color)
+        self.show_header_background_color = _optional_hex(
+            self.show_header_background_color
+        )
 
     def effective_margins_mm(self) -> tuple[float, float, float, float]:
         """Return ``(top, right, bottom, left)`` effective margins in mm.

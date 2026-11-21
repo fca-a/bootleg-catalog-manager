@@ -121,6 +121,8 @@ class AppSettings:
 
     ffmpeg_path: str = ""
     ffprobe_path: str = ""
+    # UI theme: "white" (pre-theme native look), "modern" (default) or "dark".
+    theme: str = "modern"
     type_suggestions: list[str] = field(default_factory=lambda: list(DEFAULT_TYPE_SUGGESTIONS))
     source_suggestions: list[str] = field(default_factory=lambda: list(DEFAULT_SOURCE_SUGGESTIONS))
     quality_suggestions: list[str] = field(default_factory=lambda: list(DEFAULT_QUALITY_SUGGESTIONS))
@@ -133,6 +135,7 @@ class AppSettings:
         return (
             self.ffmpeg_path == other.ffmpeg_path
             and self.ffprobe_path == other.ffprobe_path
+            and self.theme == other.theme
             and self.type_suggestions == other.type_suggestions
             and self.source_suggestions == other.source_suggestions
             and self.quality_suggestions == other.quality_suggestions
@@ -143,6 +146,7 @@ class AppSettings:
         return {
             "ffmpeg_path": self.ffmpeg_path,
             "ffprobe_path": self.ffprobe_path,
+            "theme": self.theme,
             "suggestion_lists": {
                 "type": list(self.type_suggestions),
                 "source": list(self.source_suggestions),
@@ -167,9 +171,19 @@ class AppSettings:
         quality_suggestions = _filter_string_list(raw_quality)
         trade_status_suggestions = _filter_string_list(raw_trade)
 
+        # Unknown/malformed theme values fall back to the modern default
+        # so a hand-edited settings file can never leave the UI unstyled.
+        # "light" is the legacy name from the two-theme phase.
+        theme = data.get("theme", "modern")
+        if theme == "light":
+            theme = "modern"
+        if theme not in ("white", "modern", "dark"):
+            theme = "modern"
+
         return cls(
             ffmpeg_path=data.get("ffmpeg_path", ""),
             ffprobe_path=data.get("ffprobe_path", ""),
+            theme=theme,
             type_suggestions=type_suggestions if type_suggestions is not None else list(DEFAULT_TYPE_SUGGESTIONS),
             source_suggestions=source_suggestions if source_suggestions is not None else list(DEFAULT_SOURCE_SUGGESTIONS),
             quality_suggestions=quality_suggestions if quality_suggestions is not None else list(DEFAULT_QUALITY_SUGGESTIONS),

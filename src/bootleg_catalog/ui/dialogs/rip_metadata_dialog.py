@@ -22,8 +22,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-#: Suggested format labels; ``_DEFAULT_FORMAT`` is the initial choice.
-FORMAT_SUGGESTIONS = ("VOB + Small files", "DVD", "VOB with Smalls", "VIDEO_TS")
+#: Suggested format labels; both DVD and Blu-ray naming conventions.
+#: ``_DEFAULT_FORMAT`` is the initial choice.
+FORMAT_SUGGESTIONS = (
+    "DVD",
+    "VIDEO_TS",
+    "VOB + Small files",
+    "VOB with Smalls",
+    "Blu-ray",
+    "BDMV",
+    "BD",
+    "BDMV + Smalls",
+)
 _DEFAULT_FORMAT = "VIDEO_TS"
 
 

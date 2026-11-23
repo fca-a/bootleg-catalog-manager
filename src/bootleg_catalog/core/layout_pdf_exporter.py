@@ -328,6 +328,41 @@ def _valid_hex(value) -> str | None:
     return None
 
 
+# Invisible sentinels emitted into the HTML and rewritten into native
+# QTextBlockFormat state after Qt parses the markup (see
+# :func:`_apply_native_formatting`).  CSS backgrounds on full-width
+# blocks and CSS page-break rules are unreliable in Qt 6, so the block
+# background and the forced page break both go through the block format
+# API instead.
+_BG_START_PREFIX = "[[BG_START:"
+_BG_END_MARKER = "[[BG_END]]"
+_PAGE_BREAK_MARKER = "[[PAGE_BREAK]]"
+
+
+def _bg_start_marker(hex_color: str) -> str:
+    """Open marker for a native block-background range."""
+    return f"{_BG_START_PREFIX}{hex_color}]]"
+
+
+def _apply_global_bg(content: str, hex_color: str | None) -> str:
+    """Wrap *content* in native-background sentinels.
+
+    A block-level ``<div>`` (a fully highlighted line) keeps the marker
+    INSIDE its opening tag: text placed before the div would be parsed
+    as a separate block and receive the background instead of the line.
+    """
+    if not hex_color:
+        return content
+    start = _bg_start_marker(hex_color)
+    if content.startswith("<div "):
+        close = content.index(">") + 1
+        tail = content[close:]
+        if tail.endswith("</div>"):
+            tail = tail[: -len("</div>")]
+        return f"{content[:close]}{start}{tail}{_BG_END_MARKER}</div>"
+    return f"{start}{content}{_BG_END_MARKER}"
+
+
 def _split_screenshot_segments(line: ResolvedLine) -> list[tuple[str, object]]:
     """Split a resolved line into renderable segments.
 
@@ -359,23 +394,54 @@ def _dominant_style(line: ResolvedLine):
     return last_style
 
 
-def _line_spans(line: ResolvedLine) -> str:
-    """Rich-text spans for *line* — bold, italic and foreground colour.
+def _full_line_highlight(line: ResolvedLine) -> str | None:
+    """Shared highlight colour when EVERY element on *line* carries it.
 
-    Backgrounds, highlights and page colours are intentionally dropped
-    (base-layout pass): the exporter emits white background and black
-    text only.  When ANY element carries bold/italic/colour, each
-    element is escaped and wrapped in its own tags; a line with no
-    styled element is plain escaped text — where Qt's HTML parser would
+    Returns the common ``highlight_color`` only when the line is
+    non-empty, every element has a highlight, and they are all
+    identical.  A line with mixed or absent highlights returns ``None``
+    and renders element-by-element instead of as one solid block.
+    """
+    if not line.elements:
+        return None
+    colours: list[str] = []
+    for elem in line.elements:
+        hex_bg = None
+        if elem.style is not None:
+            hex_bg = _valid_hex(getattr(elem.style, "highlight_color", None))
+        if hex_bg is None:
+            return None
+        colours.append(hex_bg)
+    return colours[0] if len(set(colours)) == 1 else None
+
+
+def _line_spans(line: ResolvedLine, *, highlight: bool = True) -> str:
+    """Rich-text spans for *line* — bold, italic, foreground and highlight.
+
+    When ANY element carries bold/italic/colour/highlight, each element
+    is escaped and wrapped in its own tags; a line with no styled
+    element is plain escaped text — where Qt's HTML parser would
     collapse whitespace, runs of 2+ spaces are pinned with ``&nbsp;`` so
     the literal spacing the preview's plain path shows survives into the
     PDF.
+
+    Nesting order (innermost first) mirrors the preview: text,
+    ``<b>``/``<i>``, foreground span, per-element highlight span.  A
+    line whose elements ALL share the same highlight renders as ONE
+    full-width block-level ``<div>`` instead of tight inline boxes —
+    that div is returned as the line's complete markup, so the caller
+    must not wrap it in a ``<p>``.
     """
+    if highlight:
+        full_bg = _full_line_highlight(line)
+    else:
+        full_bg = None
     styled = [
         e for e in line.elements
         if e.style is not None and (
             e.style.bold or e.style.italic
             or _valid_hex(getattr(e.style, "color", None))
+            or (highlight and _valid_hex(getattr(e.style, "highlight_color", None)))
         )
     ]
     if not styled:
@@ -392,8 +458,39 @@ def _line_spans(line: ResolvedLine) -> str:
             fg = _valid_hex(getattr(elem.style, "color", None))
             if fg:
                 frag = f'<span style="color:{fg};">{frag}</span>'
+            if highlight and full_bg is None:
+                bg = _valid_hex(getattr(elem.style, "highlight_color", None))
+                if bg:
+                    frag = (
+                        f'<span style="display:inline-block; '
+                        f'background-color:{bg}; padding: 4px 8px; '
+                        f'margin: 2px 0;">{frag}</span>'
+                    )
         parts.append(frag)
-    return "".join(parts)
+    joined = "".join(parts)
+    if full_bg:
+        return (
+            f'<div style="background-color:{full_bg}; padding: 8px 12px;'
+            f' margin: 4px 0; width: 100%; box-sizing: border-box;">'
+            f"{joined}</div>"
+        )
+    return joined
+
+
+def _body_line_html(
+    line_html: str, hex_color: str | None, font_css: str,
+) -> str:
+    """Wrap one body line's spans with the global native background.
+
+    A full-width highlight div is a block already and rides as-is (a
+    ``<p>`` around a block is invalid HTML); plain/inline lines keep the
+    paragraph wrapper.  The global background is a marker range, not
+    CSS, so Qt can turn it into a native block background.
+    """
+    content = _apply_global_bg(line_html, hex_color)
+    if line_html.startswith("<div "):
+        return content
+    return f'<p style="margin:0; {font_css}">{content}</p>'
 
 
 # Physical mapping at the 96 DPI the Preview and this exporter share.
@@ -445,6 +542,9 @@ def _load_font(value: str | None) -> str:
         return "Helvetica"
     path = Path(value)
     if path.suffix.lower() in _FONT_FILE_SUFFIXES and path.is_file():
+        # Registering a font requires a live QGuiApplication: adding it
+        # before Qt's font database exists crashes the process.
+        _ensure_gui_application()
         from PySide6.QtGui import QFontDatabase
 
         font_id = QFontDatabase.addApplicationFont(str(path))
@@ -523,15 +623,15 @@ def _screenshot_rows_html(
     max_col_w = (safe_usable_w / cols) - spacing
     max_h = max(1, config.max_height_px)
 
-    def _img(path: str | None) -> str:
+    def _img(path: str | None) -> tuple[str, int | None]:
         if not path:
-            return _PLACEHOLDER_HTML
+            return _PLACEHOLDER_HTML, None
         try:
             orig_w, orig_h = _image_dimensions(Path(path))
         except Exception:
-            return _PLACEHOLDER_HTML
+            return _PLACEHOLDER_HTML, None
         if orig_w <= 0 or orig_h <= 0:
-            return _PLACEHOLDER_HTML
+            return _PLACEHOLDER_HTML, None
         scale = min(max_col_w / orig_w, max_h / orig_h)
         new_w = max(1, int(orig_w * scale))
         new_h = max(1, int(orig_h * scale))
@@ -539,18 +639,30 @@ def _screenshot_rows_html(
         url = QUrl.fromLocalFile(str(path)).toString()
         # Explicit width/height (integers, never "auto"); the row's
         # spacing comes from the centred cell share, not a margin.
-        return f'<img src="{url}" width="{new_w}" height="{new_h}">'
+        return (
+            f'<img src="{url}" width="{new_w}" height="{new_h}">',
+            new_w,
+        )
 
     rows_html: list[str] = []
     for start in range(0, len(cells), cols):
         chunk = cells[start:start + cols]
         # Percentage width per cell: an even share that fills the row
-        # (33% each for the default 3-up grid).
+        # (33% each for the default 3-up grid).  With spacing_px == 0
+        # the cell is pinned to its image's exact pixel width so
+        # neighbouring cells touch instead of inheriting a percentage
+        # that leaves a sub-pixel gutter.
         pct = max(1, 100 // len(chunk))
-        tds = "".join(
-            f'<td width="{pct}%" align="center">{_img(p)}</td>'
-            for p in chunk
-        )
+        tds_parts: list[str] = []
+        for p in chunk:
+            img_html, img_w = _img(p)
+            width_attr = (
+                f"{img_w}" if spacing == 0 and img_w is not None else f"{pct}%"
+            )
+            tds_parts.append(
+                f'<td width="{width_attr}" align="center">{img_html}</td>'
+            )
+        tds = "".join(tds_parts)
         rows_html.append(
             '<table width="100%" cellspacing="0" cellpadding="0" '
             'border="0" style="margin-top:8px;">'
@@ -588,8 +700,13 @@ def build_document_html(
     """
     page_config: PageConfig = document.layout.page_config
     screenshot_config: ScreenshotConfig = document.layout.screenshot_config
-    body_font = page_config.body_font or "Helvetica"
-    header_font = page_config.header_font or body_font
+    # Resolve configured families THROUGH _load_font: a font-file path
+    # must become the registered family name Qt can actually match, and
+    # a raw path inside CSS makes Qt drop the declaration entirely.
+    body_font = _load_font(page_config.body_font)
+    header_font = _load_font(page_config.header_font or page_config.body_font)
+    body_bg = _valid_hex(page_config.text_background_color)
+    header_bg = _valid_hex(page_config.show_header_background_color)
     content_w_px = usable_width_px(page_config)
 
     body: list[str] = []
@@ -618,7 +735,11 @@ def build_document_html(
         # enforces it (see _avoid_straddle_breaks).
         last_header_idx = len(section.header_lines) - 1
         for line_idx, line in enumerate(section.header_lines):
-            spans = _line_spans(line)
+            # Headers keep inline styling (highlight:False): the whole
+            # line already rides in a block-level <div>, and a nested
+            # highlight div would split it.  The configured show-header
+            # background becomes a native block format via markers.
+            spans = _apply_global_bg(_line_spans(line, highlight=False), header_bg)
             bold_css = "font-weight:bold;" if line_idx == last_header_idx else ""
             body.append(
                 f'<div style="margin:0; padding:0; '
@@ -633,22 +754,30 @@ def build_document_html(
             screenshot_paths = (screenshot_paths_by_recording or {}).get(
                 resolved_rec.recording.source_path
             ) or resolved_rec.recording.screenshot_paths
+            body_font_css = (
+                f'font-family:&quot;{_esc(body_font)}&quot;; '
+                f'font-size:{_BODY_FONT_SIZE_PT}pt; color:#000000;'
+            )
             rec_body: list[str] = []
             for line in resolved_rec.lines:
                 segments = _split_screenshot_segments(line)
                 if len(segments) == 1 and segments[0][0] == "text":
                     rec_body.append(
-                        f'<p style="margin:0; font-family:&quot;{_esc(body_font)}&quot;; '
-                        f'font-size:{_BODY_FONT_SIZE_PT}pt; color:#000000;">'
-                        f'{_line_spans(segments[0][1])}</p>'
+                        _body_line_html(
+                            _line_spans(segments[0][1]),
+                            body_bg,
+                            body_font_css,
+                        )
                     )
                     continue
                 for kind, payload in segments:
                     if kind == "text":
                         rec_body.append(
-                            f'<p style="margin:0; font-family:&quot;{_esc(body_font)}&quot;; '
-                            f'font-size:{_BODY_FONT_SIZE_PT}pt; color:#000000;">'
-                            f'{_line_spans(payload)}</p>'
+                            _body_line_html(
+                                _line_spans(payload),
+                                body_bg,
+                                body_font_css,
+                            )
                         )
                     else:
                         html = _screenshot_rows_html(
@@ -699,14 +828,116 @@ def build_document_html(
 # Document construction (shared by render and measurement)
 # ---------------------------------------------------------------------------
 
-def _make_text_document(html: str, page_config: PageConfig):
+def _apply_native_formatting(doc) -> None:
+    """Turn marker sentinels into native ``QTextBlockFormat`` state.
+
+    CSS block backgrounds and CSS page-break rules are unreliable in
+    Qt 6 (padding/margins are ignored on full-width blocks and the
+    page-break properties parse but are not enforced).  ``build_document_html``
+    therefore emits invisible text markers, and this pass rewrites them
+    after Qt has parsed the HTML:
+
+    * ``[[BG_START:#RRGGBB]]`` … ``[[BG_END]]`` — every block in the
+      range gets a background colour plus left/right padding margins
+      (10 px) and top/bottom breathing room (4 px).
+    * ``[[PAGE_BREAK]]`` — the block gets
+      ``PageBreak_AlwaysBefore``, so Qt starts it on a fresh page.
+
+    The marker text is deleted afterwards so it can never render.
+    """
+    from PySide6.QtGui import QColor, QTextBlockFormat, QTextCursor
+
+    # --- Block backgrounds -------------------------------------------------
+    while True:
+        start = doc.find(_BG_START_PREFIX)
+        if start.isNull():
+            break
+        block = start.block()
+        text = block.text()
+        offset = start.selectionStart() - block.position()
+        close = text.find("]]", offset + len(_BG_START_PREFIX))
+        if close == -1:
+            # Malformed/split marker: drop it rather than loop forever.
+            start.removeSelectedText()
+            continue
+        hex_color = text[offset + len(_BG_START_PREFIX):close]
+        start.setPosition(block.position() + offset)
+        start.setPosition(
+            block.position() + close + 2,
+            QTextCursor.MoveMode.KeepAnchor,
+        )
+        end = doc.find(_BG_END_MARKER, start.selectionEnd())
+        if end.isNull():
+            start.removeSelectedText()
+            continue
+        last_position = end.block().position()
+        color = QColor(hex_color)
+        walk = start.block()
+        while walk.isValid():
+            # Work from a COPY of the block's existing format: alignment,
+            # indentation, list state and the page-break policy must all
+            # survive.  Building a fresh QTextBlockFormat here would reset
+            # centred/right-aligned text to left.
+            fmt = walk.blockFormat()
+            if color.isValid():
+                fmt.setBackground(color)
+            fmt.setLeftMargin(10)
+            fmt.setRightMargin(10)
+            fmt.setTopMargin(4)
+            fmt.setBottomMargin(4)
+            QTextCursor(walk).setBlockFormat(fmt)
+            if walk.position() >= last_position:
+                break
+            following = walk.next()
+            if not following.isValid() or following.position() <= walk.position():
+                break
+            walk = following
+        # Remove the END marker first, then the START marker; both edits
+        # only delete inline text, so the formats above stay applied.
+        end = doc.find(_BG_END_MARKER)
+        if not end.isNull():
+            end.removeSelectedText()
+        start_marker = doc.find(f"{_BG_START_PREFIX}{hex_color}]]")
+        if not start_marker.isNull():
+            start_marker.removeSelectedText()
+
+    # --- Forced page breaks ------------------------------------------------
+    while True:
+        cursor = doc.find(_PAGE_BREAK_MARKER)
+        if cursor.isNull():
+            break
+        block = cursor.block()
+        fmt = block.blockFormat()
+        fmt.setPageBreakPolicy(
+            QTextBlockFormat.PageBreakFlag.PageBreak_AlwaysBefore
+        )
+        cursor.setBlockFormat(fmt)
+        cursor.removeSelectedText()
+
+    # Defensive sweep: no marker may survive into the rendered text.
+    for marker in (_BG_END_MARKER, _PAGE_BREAK_MARKER):
+        while True:
+            leftover = doc.find(marker)
+            if leftover.isNull():
+                break
+            leftover.removeSelectedText()
+
+
+def _make_text_document(
+    html: str,
+    page_config: PageConfig,
+    page_height: float | None = None,
+):
     """Build the QTextDocument used both to render and to measure.
 
     The avoid-break pass (below) must see byte-identical layout to the
     real render, so both go through here: same default font, same
-    ``setTextWidth`` column bound, same finite page size (which is what
-    keeps ``QTextDocument.print()`` on its paginated path — see
-    :func:`usable_height_px`).
+    native block formatting, same ``setTextWidth`` column bound, same
+    finite page size (which is what keeps ``QTextDocument.print()`` on
+    its paginated path — see :func:`usable_height_px`).  *page_height*
+    overrides that finite height (the continuous-layout probe uses a
+    huge value; a body sharing a page with the header band uses a
+    reduced one).
     """
     _ensure_gui_application()
     from PySide6.QtCore import QSizeF
@@ -721,6 +952,8 @@ def _make_text_document(html: str, page_config: PageConfig):
     # text still renders in it.
     doc.setDefaultFont(QFont(_load_font(page_config.body_font)))
     doc.setHtml(html)
+    # Native post-processing: markers become block formats, never text.
+    _apply_native_formatting(doc)
     # Rule 1: constrain the text column to the usable pixel width —
     # this is what makes Qt wrap text and flow images inside the
     # page margins (CSS width is ignored).
@@ -735,10 +968,12 @@ def _make_text_document(html: str, page_config: PageConfig):
     # the writer carries the PageConfig margins (setPageLayout in
     # export_layout_pdf), the document margin is 0, so the only
     # margins in the PDF are the configured ones — on every page.
-    doc.setPageSize(QSizeF(
-        usable_width_px(page_config),
-        usable_height_px(page_config),
-    ))
+    height = (
+        float(page_height)
+        if page_height is not None
+        else float(usable_height_px(page_config))
+    )
+    doc.setPageSize(QSizeF(usable_width_px(page_config), height))
     return doc
 
 
@@ -758,25 +993,26 @@ _AVOID_MARKER = (
     '<table width="100%" border="0" cellspacing="0" cellpadding="0" '
     'style="page-break-inside: avoid; margin-bottom:25px;">'
 )
-# The same wrapper with Qt's supported forced-break property appended.
-# Qt 6's CSS parser knows only page-break-before/after — the property
-# table in qcssparser.cpp has no page-break-inside at all — so the
-# "avoid" requirement is realised by measuring and inserting an
-# explicit break where a recording would otherwise straddle.  The
-# forced break IS honoured on tables (blockFormat → frameFormat →
-# newPage() in qtextdocumentlayout.cpp).
-_AVOID_FORCED_MARKER = (
-    '<table width="100%" border="0" cellspacing="0" cellpadding="0" '
-    'style="page-break-inside: avoid; margin-bottom:25px; '
-    'page-break-before: always;">'
-)
-# Show-header div prefix and its forced-break twin.  Qt also ignores
-# ``page-break-after: avoid`` (the value parses but does nothing), so an
-# orphaned header is moved by the same measure/insert pass: the forced
-# break goes on the header group's FIRST line, which carries the whole
-# group onto the next page together with its recording.
+# The forced page break is not a CSS property: the pass inserts the
+# [[PAGE_BREAK]] sentinel INSIDE the target's first text block, and
+# _apply_native_formatting turns it into PageBreak_AlwaysBefore.  Qt 6's
+# CSS parser knows only page-break-before/after and ignores even those
+# on the paragraph/table combinations this exporter uses, so the native
+# block format is the only reliable mechanism.
+#
+# Show-header div prefix.  Qt also ignores ``page-break-after: avoid``,
+# so an orphaned header is moved by the same measure/insert pass: the
+# native break goes on the header group's FIRST line, which carries the
+# whole group onto the next page together with its recording.
 _HEADER_MARKER = '<div style="margin:0; padding:0; '
-_HEADER_FORCED_MARKER = '<div style="margin:0; padding:0; page-break-before: always; '
+# Page height used for the extra, deliberately unpaginated layout that
+# yields each wrapper's intrinsic (unbroken) height.  On a paginated
+# layout Qt moves an unbreakable row that lacks room to the next page,
+# and the wrapper's frame rect then stretches across the gap — reading
+# that inflated extent as "taller than a page" would let a fitting
+# recording split.  100000 px is far beyond any real document, so the
+# probe lays the HTML out continuously.
+_MEASURE_CONTINUOUS_HEIGHT_PX = 100_000.0
 # Measurement passes: each pass re-measures with the breaks found so
 # far applied (every break shifts everything after it).  Realistic
 # documents converge in 2-3 passes; the cap only guards a pathological
@@ -796,15 +1032,21 @@ class _LayoutMeasure(NamedTuple):
     """Measured geometry of one laid-out document.
 
     ``wrappers``: ``(top, bottom)`` per recording wrapper, in document
-    order.  ``header_lines``: ``(top, bottom, next_top)`` per Show
-    Header line (13 pt block), in document order — ``next_top`` is the
-    top of the first following block with non-empty text (empty
-    spacer blocks have unreliable rects and are skipped), or ``None``
-    at the document end.  ``header_groups``: ``(first, last)`` line
-    index ranges; consecutive header lines with only empty blocks
-    between them form one group (the section's header block).
+    order, from the wrapper's own frame geometry (so nested screenshot
+    tables and block padding are included but the wrapper's bottom
+    margin — the inter-recording gap — is not).  ``wrapper_heights``:
+    each wrapper's intrinsic height measured on a continuous layout
+    (the paginated height inflates when Qt moves an unbreakable row).
+    ``header_lines``: ``(top, bottom, next_top)`` per Show Header line
+    (13 pt block), in document order — ``next_top`` is the top of the
+    first following block with non-empty text (empty spacer blocks have
+    unreliable rects and are skipped), or ``None`` at the document end.
+    ``header_groups``: ``(first, last)`` line index ranges; consecutive
+    header lines with only empty blocks between them form one group
+    (the section's header block).
     """
     wrappers: list[tuple[float, float]]
+    wrapper_heights: list[float]
     header_lines: list[tuple[float, float, float | None]]
     header_groups: list[tuple[int, int]]
 
@@ -840,6 +1082,22 @@ def _marker_items(html: str) -> list[tuple[str, int, int]]:
     return items
 
 
+def _break_insert_position(html: str, pos: int, kind: str) -> int:
+    """Where to place ``[[PAGE_BREAK]]`` for the marker at *pos*.
+
+    A Show Header already opens a ``<div>`` block, so the sentinel goes
+    right after that opening tag.  A recording wrapper is a root-level
+    table: the sentinel goes BEFORE the table.  Inside a cell the
+    policy applies to the cell's first block, and Qt then lays the row
+    out across pages instead of moving the table as a unit (measured:
+    a 126 px recording inflated the document to 4151 px).
+    """
+    if kind == "header":
+        close = html.find(">", pos)
+        return close + 1 if close != -1 else pos
+    return pos
+
+
 def _apply_pagination(
     html: str,
     wrapper_breaks: set[int],
@@ -853,6 +1111,11 @@ def _apply_pagination(
     wrapper as well would park the header alone again (the orphan this
     pass exists to prevent) — while wrapper→wrapper breaks (Fix 3's
     whole-recording priority) stay independent.
+
+    The breaks are invisible sentinels inserted into the target's first
+    block; :func:`_apply_native_formatting` converts each into
+    ``PageBreak_AlwaysBefore`` when the measurement/render document is
+    built.
     """
     items = _marker_items(html)
     if not items:
@@ -869,22 +1132,48 @@ def _apply_pagination(
             adjacent_pair = prev_kind == "wrapper" and kind == "wrapper"
             ok = in_set and not (applied[-1] and not adjacent_pair)
         applied.append(ok)
+    insertions = sorted({
+        _break_insert_position(html, pos, kind)
+        for (kind, pos, _index), force in zip(items, applied)
+        if force
+    })
+    if not insertions:
+        return html
     out: list[str] = []
     cursor = 0
-    for (kind, pos, _index), force in zip(items, applied):
-        marker = _AVOID_MARKER if kind == "wrapper" else _HEADER_MARKER
-        forced = (
-            _AVOID_FORCED_MARKER if kind == "wrapper" else _HEADER_FORCED_MARKER
-        )
-        out.append(html[cursor:pos])
-        out.append(forced if force else marker)
-        cursor = pos + len(marker)
+    for at in insertions:
+        out.append(html[cursor:at])
+        out.append(_PAGE_BREAK_MARKER)
+        cursor = at
     out.append(html[cursor:])
     return "".join(out)
 
 
+def _wrapper_extents(doc) -> list[tuple[float, float]]:
+    """Extents of every root-level 1x1 recording wrapper in *doc*.
+
+    Uses the wrapper's own frame geometry (``frameBoundingRect``) so
+    nested screenshot tables and block padding/margins are included.
+    The wrapper's bottom margin is the inter-recording gap, not content,
+    so it is subtracted from the extent.
+    """
+    from PySide6.QtGui import QTextTable
+
+    layout = doc.documentLayout()
+    extents: list[tuple[float, float]] = []
+    for frame in doc.rootFrame().childFrames():
+        if not isinstance(frame, QTextTable):
+            continue
+        if frame.rows() != 1 or frame.columns() != 1:
+            continue  # not a recording wrapper
+        rect = layout.frameBoundingRect(frame)
+        margin = float(frame.frameFormat().bottomMargin())
+        extents.append((float(rect.top()), float(rect.bottom()) - margin))
+    return extents
+
+
 def _measure_layout(
-    html: str, page_config: PageConfig,
+    html: str, page_config: PageConfig, page_height: float | None = None,
 ) -> _LayoutMeasure | None:
     """Lay *html* out and measure wrappers + Show Header lines.
 
@@ -895,34 +1184,31 @@ def _measure_layout(
     the only 13 pt content in the document — found with a flat block
     walk that crosses into table cells.  ``None`` means the probe
     failed; callers then fall back to the unforced markup.
+
+    Each wrapper also gets an intrinsic height measured on a second,
+    deliberately unpaginated layout: on the real paginated layout Qt
+    moves an unbreakable row that lacks room to the next page and the
+    frame rect stretches across the gap, which would otherwise look
+    "taller than a page" and defeat the whole-recording rule.
     """
     try:
-        doc = _make_text_document(html, page_config)
-        layout = doc.documentLayout()
-        from PySide6.QtGui import QTextTable
+        doc = _make_text_document(html, page_config, page_height)
+        wrappers = _wrapper_extents(doc)
 
-        wrappers: list[tuple[float, float]] = []
-        for frame in doc.rootFrame().childFrames():
-            if not isinstance(frame, QTextTable):
-                continue
-            if frame.rows() != 1 or frame.columns() != 1:
-                continue  # not a recording wrapper
-            cell = frame.cellAt(0, 0)
-            limit = cell.lastPosition()
-            block = doc.findBlock(cell.firstPosition())
-            top = float("inf")
-            bottom = float("-inf")
-            while block.isValid() and block.position() < limit:
-                rect = layout.blockBoundingRect(block)
-                top = min(top, rect.top())
-                bottom = max(bottom, rect.bottom())
-                following = block.next()
-                if following.position() <= block.position():
-                    break  # defensive: never spin at the document end
-                block = following
-            # An unmeasurable cell keeps its index (alignment with the
-            # marker inventory) but never triggers a break.
-            wrappers.append((top, bottom) if top <= bottom else (0.0, 0.0))
+        continuous_html = html.replace(_PAGE_BREAK_MARKER, "")
+        continuous_doc = _make_text_document(
+            continuous_html, page_config, _MEASURE_CONTINUOUS_HEIGHT_PX,
+        )
+        continuous = _wrapper_extents(continuous_doc)
+        wrapper_heights: list[float] = []
+        for index, (top, bottom) in enumerate(wrappers):
+            if index < len(continuous):
+                c_top, c_bottom = continuous[index]
+                wrapper_heights.append(max(0.0, c_bottom - c_top))
+            else:
+                wrapper_heights.append(max(0.0, bottom - top))
+
+        layout = doc.documentLayout()
 
         # Flat walk over every block (root + table cells) in document
         # order: (text, font size, top, bottom).
@@ -972,6 +1258,7 @@ def _measure_layout(
             group_last_block = i
         return _LayoutMeasure(
             wrappers=wrappers,
+            wrapper_heights=wrapper_heights,
             header_lines=header_lines,
             header_groups=header_groups,
         )
@@ -980,7 +1267,7 @@ def _measure_layout(
 
 
 def _measure_wrappers(
-    html: str, page_config: PageConfig,
+    html: str, page_config: PageConfig, page_height: float | None = None,
 ) -> list[tuple[float, float]] | None:
     """Lay *html* out and return ``(top, bottom)`` of every recording.
 
@@ -988,7 +1275,7 @@ def _measure_wrappers(
     only need the wrapper extents (see its docstring for coordinates
     and the ``None`` fallback contract).
     """
-    measure = _measure_layout(html, page_config)
+    measure = _measure_layout(html, page_config, page_height)
     return None if measure is None else measure.wrappers
 
 
@@ -1021,7 +1308,9 @@ def _orphaned_header_groups(
     return orphans
 
 
-def _avoid_straddle_breaks(html: str, page_config: PageConfig) -> str:
+def _avoid_straddle_breaks(
+    html: str, page_config: PageConfig, page_height: float | None = None,
+) -> str:
     """Move recordings that would split, and orphaned headers, down a page.
 
     Qt 6 ignores ``page-break-inside: avoid`` AND
@@ -1045,12 +1334,20 @@ def _avoid_straddle_breaks(html: str, page_config: PageConfig) -> str:
     retired.  A stale ``page-break-before`` still pushes everything
     after it down a whole page — a page ending in a huge blank while
     the recording it holds back clearly fits the leftover space.
+
+    *page_height* overrides the paginated body height (the exporter
+    passes the reduced height left below a header band); when ``None``
+    the full usable height is used.
     """
     wrapper_total = html.count(_AVOID_MARKER)
     header_total = html.count(_HEADER_MARKER)
     if wrapper_total == 0 and header_total == 0:
         return html
-    page_h = float(usable_height_px(page_config))
+    page_h = (
+        float(page_height)
+        if page_height is not None
+        else float(usable_height_px(page_config))
+    )
     wrapper_breaks: set[int] = set()
     header_breaks: set[int] = set()
     # A header inventory that fails to measure (a whitespace-only
@@ -1060,7 +1357,7 @@ def _avoid_straddle_breaks(html: str, page_config: PageConfig) -> str:
     result = html
     for _ in range(_AVOID_MAX_PASSES):
         result = _apply_pagination(html, wrapper_breaks, header_breaks)
-        measure = _measure_layout(result, page_config)
+        measure = _measure_layout(result, page_config, page_height)
         if measure is None or len(measure.wrappers) != wrapper_total:
             # Probe failed or the wrapper inventory drifted: fall back
             # to plain markup (Qt then paginates as it sees fit).
@@ -1072,7 +1369,7 @@ def _avoid_straddle_breaks(html: str, page_config: PageConfig) -> str:
             index
             for index, (top, bottom) in enumerate(measure.wrappers)
             if index not in wrapper_breaks
-            and (bottom - top) < page_h - _AVOID_MIN_SLACK_PX
+            and measure.wrapper_heights[index] < page_h - _AVOID_MIN_SLACK_PX
             and (top % page_h) + (bottom - top) > page_h
         }
         new_headers: set[int] = set()
@@ -1097,12 +1394,13 @@ def _avoid_straddle_breaks(html: str, page_config: PageConfig) -> str:
                         html, wrapper_breaks - {index}, header_breaks,
                     ),
                     page_config,
+                    page_height,
                 )
                 if probe is None or len(probe.wrappers) != wrapper_total:
                     continue
                 top, bottom = probe.wrappers[index]
                 still_needed = (
-                    (bottom - top) < page_h - _AVOID_MIN_SLACK_PX
+                    probe.wrapper_heights[index] < page_h - _AVOID_MIN_SLACK_PX
                     and (top % page_h) + (bottom - top) > page_h
                 )
                 if not still_needed:
@@ -1117,6 +1415,7 @@ def _avoid_straddle_breaks(html: str, page_config: PageConfig) -> str:
                             header_breaks - {index},
                         ),
                         page_config,
+                        page_height,
                     )
                     if probe is None or len(probe.header_lines) != header_total:
                         continue
@@ -1203,6 +1502,15 @@ def _margins_px(page_config: PageConfig) -> tuple[float, float, float, float]:
     return (mt * _MM_TO_PX, mr * _MM_TO_PX, mb * _MM_TO_PX, ml * _MM_TO_PX)
 
 
+# Chrome band geometry (mirrors the Preview widget's constants).
+_CHROME_BAND_PADDING_PX = 6      # breathing room above/below band content
+_CHROME_STANDARD_PT = 10.0       # a logo never shrinks the standard text line
+_CHROME_HEADER_TOP_MARGIN_MM = 5.0  # fixed gap from page top to header band
+_CHROME_CONTENT_GAP_PX = 4       # body text waits 4px past the band bottom
+_MAX_BAND_H_MM = 15.0            # hard cap on any header/footer band height
+_MAX_BAND_H_PX = int(_MAX_BAND_H_MM * _DPI / _MM_PER_INCH + 0.5)
+
+
 def _chrome_ops(
     row: tuple[_ResolvedSlot, _ResolvedSlot, _ResolvedSlot] | None,
     page_config: PageConfig,
@@ -1213,13 +1521,18 @@ def _chrome_ops(
 ) -> list[_ChromeOp]:
     """Paint plan for one header/footer band — preview geometry.
 
-    The band spans the full page width and is centred on the margin
-    midline (top margin for a header, bottom margin for a footer),
-    exactly like the Preview's ``_add_chrome_band``: ``band_h`` is the
-    tallest slot (text line height or scaled logo) plus 2 px, slots
-    anchor left at the left margin / centre on the page centre / right
-    ending at the right margin, all vertically centred.  A band
-    background rectangle is emitted first when the PageConfig sets one.
+    The band spans the full page width.  A header sits at a fixed
+    ``_CHROME_HEADER_TOP_MARGIN_MM`` from the page top; a footer is
+    centred on the bottom-margin midline.  ``band_h`` is the tallest of
+    the standard 10 pt text line, any larger text slot, and a logo at
+    its configured width (capped at half the page and scaled down to
+    fit ``_MAX_BAND_H_MM``), plus padding.  Slots anchor left at the
+    left margin / centre on the page centre / right ending at the right
+    margin, all vertically centred.
+
+    The geometry op is always emitted as ``kind="band"`` (no paint); a
+    ``kind="rect"`` fill follows when the PageConfig sets a band
+    background.
 
     Text policy: header slots use the header family, their own size
     and weight; the FOOTER (``footer=True``) is pinned to the body
@@ -1234,29 +1547,39 @@ def _chrome_ops(
     from PySide6.QtGui import QFont, QFontMetrics
 
     page_w, page_h = _page_px(page_config)
-    mt, mr, mb, ml = _margins_px(page_config)
+    _mt, mr, _mb, ml = _margins_px(page_config)
 
     # Measure every slot first: the band height is the tallest slot.
     items: list[tuple | None] = []
-    heights: list[float] = []
+    text_heights: list[float] = []
+    logo_heights: list[float] = []
+    max_content_h = max(1, _MAX_BAND_H_PX - _CHROME_BAND_PADDING_PX)
     for slot in row:
         if slot is None:
             items.append(None)
             continue
         if isinstance(slot, _LogoDraw):
-            target_w = max(1, round(slot.width_mm * _MM_TO_PX))
+            target_w = min(
+                max(1, round(slot.width_mm * _MM_TO_PX)),
+                max(1, page_w // 2),
+            )
             try:
                 orig_w, orig_h = _image_dimensions(slot.path)
             except Exception:
                 items.append(None)  # unreadable logo: never drawn
                 continue
-            if orig_w <= 0:
+            if orig_w <= 0 or orig_h <= 0:
                 items.append(None)
                 continue
             scaled_h = max(1, round(orig_h * target_w / orig_w))
+            if scaled_h > max_content_h:
+                # Fit the capped band's content area without distorting.
+                factor = max_content_h / scaled_h
+                target_w = max(1, round(target_w * factor))
+                scaled_h = max_content_h
             items.append(("image", str(slot.path), float(target_w),
                           float(scaled_h)))
-            heights.append(float(scaled_h))
+            logo_heights.append(float(scaled_h))
             continue
         if footer:
             size_pt, bold = 9.0, False  # Fix 4: plain 9 pt body font
@@ -1266,20 +1589,31 @@ def _chrome_ops(
         font.setPointSizeF(size_pt)
         font.setBold(bold)
         items.append(("text", slot, size_pt, bold))
-        heights.append(float(QFontMetrics(font).height()))
-    if not heights:
+        text_heights.append(float(QFontMetrics(font).height()))
+    if not items:
         return []  # an all-empty row draws no band at all
 
-    band_h = max(heights) + 2
+    standard_font = QFont(family)
+    standard_font.setPointSizeF(_CHROME_STANDARD_PT)
+    standard_h = float(QFontMetrics(standard_font).height())
+    content_h = max([standard_h, *text_heights, *logo_heights])
+    band_h = min(
+        content_h + _CHROME_BAND_PADDING_PX,
+        float(_MAX_BAND_H_PX),
+    )
+
     if at_top:
-        y = max(0.0, round(mt / 2 - band_h / 2))
+        y = round(_CHROME_HEADER_TOP_MARGIN_MM * _MM_TO_PX)
     else:
+        _mt, _mr, mb, _ml = _margins_px(page_config)
         y = min(
             float(page_h - band_h),
             round(page_h - mb / 2 - band_h / 2),
         )
 
-    ops: list[_ChromeOp] = []
+    ops: list[_ChromeOp] = [_ChromeOp(
+        kind="band", rect=(0.0, float(y), float(page_w), band_h),
+    )]
     band_bg = (
         page_config.header_background_color
         if at_top else page_config.footer_background_color
@@ -1287,7 +1621,8 @@ def _chrome_ops(
     bg_hex = _valid_hex(band_bg)
     if bg_hex:
         ops.append(_ChromeOp(
-            kind="rect", rect=(0.0, y, float(page_w), band_h), color=bg_hex,
+            kind="rect", rect=(0.0, float(y), float(page_w), band_h),
+            color=bg_hex,
         ))
 
     # Slot anchors: left at the left margin, centre on the page centre,
@@ -1328,6 +1663,27 @@ def _chrome_ops(
     return ops
 
 
+def _header_content_offset(
+    header_ops: list[_ChromeOp],
+    page_config: PageConfig,
+) -> float:
+    """Y where body text starts so it can never touch the header band.
+
+    The body's own top margin is the floor, but a header band sits at a
+    fixed 5 mm from the page top and is often taller than that margin.
+    The body must begin exactly ``_CHROME_CONTENT_GAP_PX`` below the
+    band's bottom edge instead of at the margin — otherwise the first
+    body line is drawn over the band.  With no drawable header the
+    margin is returned unchanged.
+    """
+    margin_t = _margins_px(page_config)[0]
+    band = next((op for op in header_ops if op.kind == "band"), None)
+    if band is None:
+        return float(margin_t)
+    band_bottom = float(band.rect[1]) + float(band.rect[3])
+    return max(float(margin_t), band_bottom + _CHROME_CONTENT_GAP_PX)
+
+
 _TEXT_ALIGN = {
     "left": 0x0001,    # Qt.AlignmentFlag.AlignLeft
     "center": 0x0004,  # Qt.AlignmentFlag.AlignHCenter
@@ -1353,6 +1709,8 @@ def _paint_chrome_ops(painter, ops: list[_ChromeOp]) -> None:
 
     for op in ops:
         rect = QRectF(*op.rect)
+        if op.kind == "band":
+            continue  # geometry only; the optional rect fill paints it
         if op.kind == "rect":
             painter.fillRect(rect, QColor(op.color))
             continue
@@ -1451,19 +1809,6 @@ def export_layout_pdf(
             QPainter,
         )
 
-        # Fix 3 + orphan fix: Qt 6's CSS enforces neither
-        # page-break-inside nor page-break-after, so straddling
-        # recordings and orphaned Show Headers are found by a
-        # measurement pass and moved whole via page-break-before.
-        html = _avoid_straddle_breaks(html, page_config)
-
-        doc = _make_text_document(html, page_config)
-        # Body-vs-chrome alignment: the body is translated by the
-        # chrome margin floats below, so the document itself must add
-        # no extra inset — a non-zero document margin would shift every
-        # page's text right and down relative to header/footer.
-        doc.setDocumentMargin(0)
-
         # Page chrome: resolved slots -> pure per-band op plan, painted
         # once per page below (a QTextDocument can only emit a band
         # once, in the flow).
@@ -1484,9 +1829,31 @@ def export_layout_pdf(
         )
         header_scope = header_cfg.scope if header_cfg is not None else None
         page_w, page_h = _page_px(page_config)
-        margin_t, _margin_r, _margin_b, margin_l = _margins_px(page_config)
+        margin_t, _margin_r, margin_b, margin_l = _margins_px(page_config)
         usable_w = usable_width_px(page_config)
-        usable_h = usable_height_px(page_config)
+
+        # Header overlap fix: the body starts exactly at
+        # ``band_bottom + _CHROME_CONTENT_GAP_PX`` (or the top margin,
+        # whichever is lower).  The paginated body height shrinks by the
+        # same extra offset so the last body line still ends above the
+        # bottom margin instead of running into the footer.
+        body_top = _header_content_offset(header_ops, page_config)
+        extra_top = max(0.0, body_top - margin_t)
+        usable_h = float(max(1.0, usable_height_px(page_config) - extra_top))
+
+        # Fix 3 + orphan fix: Qt 6's CSS enforces neither
+        # page-break-inside nor page-break-after, so straddling
+        # recordings and orphaned Show Headers are found by a
+        # measurement pass and moved whole via native page breaks.
+        html = _avoid_straddle_breaks(html, page_config, usable_h)
+
+        doc = _make_text_document(html, page_config, usable_h)
+        # Body-vs-chrome alignment: the body is translated by the
+        # chrome margin floats below, so the document itself must add
+        # no extra inset — a non-zero document margin would shift every
+        # page's text right and down relative to header/footer.
+        doc.setDocumentMargin(0)
+
         page_bg = _valid_hex(page_config.page_background_color)
 
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -1537,7 +1904,7 @@ def export_layout_pdf(
                         _paint_chrome_ops(painter, footer_ops)
                     painter.save()
                     painter.translate(
-                        margin_l, margin_t - page_index * usable_h,
+                        margin_l, body_top - page_index * usable_h,
                     )
                     doc.drawContents(
                         painter,

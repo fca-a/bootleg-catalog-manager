@@ -51,11 +51,14 @@ def detect_rip(folder_path: str | Path) -> RipScanResult | None:
        one .vob file -> rip_kind == "dvd", video_files = sorted .vob paths.
     2. The folder itself contains a BDMV/ subdirectory with at least one
        .m2ts file under BDMV/STREAM/ -> rip_kind == "bluray",
-       video_files = sorted .m2ts paths.
+       video_files = sorted .m2ts paths.  When no .m2ts exists but
+       BDMV/index.bdmv does, other MPEG-TS streams (.mts/.ts) are
+       accepted.
     3. The folder IS a VIDEO_TS/ (its name equals "VIDEO_TS") with .vob
        files -> rip_kind == "dvd".
     4. The folder IS a BDMV/ (its name equals "BDMV") -> rip_kind ==
-       "bluray" (look in STREAM/ for .m2ts files).
+       "bluray" (look in STREAM/ for .m2ts files; index.bdmv allows
+       other MPEG-TS flavours).
 
     Returns None for anything else. Never raises on the "not a rip" case.
     The size guard is not enforced here — see :func:`scan_rip_folder`.
@@ -69,7 +72,7 @@ def detect_rip(folder_path: str | Path) -> RipScanResult | None:
         if vobs:
             return RipScanResult(str(folder), "dvd", vobs, _total_size(folder))
 
-        m2ts = _video_files(folder / "BDMV" / "STREAM", ".m2ts")
+        m2ts = _bluray_streams(folder / "BDMV")
         if m2ts:
             return RipScanResult(str(folder), "bluray", m2ts, _total_size(folder))
 
@@ -79,7 +82,7 @@ def detect_rip(folder_path: str | Path) -> RipScanResult | None:
                 return RipScanResult(str(folder), "dvd", own_vobs, _total_size(folder))
 
         if folder.name == "BDMV":
-            own_m2ts = _video_files(folder / "STREAM", ".m2ts")
+            own_m2ts = _bluray_streams(folder)
             if own_m2ts:
                 return RipScanResult(str(folder), "bluray", own_m2ts, _total_size(folder))
 
@@ -153,6 +156,28 @@ def _video_files(directory: Path, suffix: str) -> list[str]:
                 found.append(str(entry))
         except OSError:
             continue
+    return sorted(found)
+
+
+def _bluray_streams(bdmv: Path) -> list[str]:
+    """Video streams of a BDMV folder, sorted.
+
+    Blu-ray discs carry ``BDMV/index.bdmv`` and playable
+    ``BDMV/STREAM/*.m2ts`` files; those ``.m2ts`` streams are the
+    normal result.  When no ``.m2ts`` file exists, ``index.bdmv`` still
+    proves the disc structure, so other MPEG-TS flavours (``.mts`` /
+    ``.ts``) emitted by some authoring tools are accepted too.  A
+    STREAM folder alone, with no index and no ``.m2ts``, is not enough
+    to call the folder a Blu-ray rip.
+    """
+    streams = _video_files(bdmv / "STREAM", ".m2ts")
+    if streams:
+        return streams
+    if not (bdmv / "index.bdmv").is_file():
+        return []
+    found: list[str] = []
+    for suffix in (".mts", ".ts"):
+        found.extend(_video_files(bdmv / "STREAM", suffix))
     return sorted(found)
 
 

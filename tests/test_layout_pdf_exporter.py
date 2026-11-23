@@ -1661,22 +1661,36 @@ class TestPerElementHighlightBoxes:
 # Global block backgrounds (PageConfig)
 # ---------------------------------------------------------------------------
 
-class TestGlobalBlockBackground:
+def _find_text_block(doc, needle: str):
+    """First block whose text contains *needle* (None when absent)."""
+    block = doc.firstBlock()
+    guard = 0
+    while block.isValid() and guard < 100_000:
+        if needle in block.text():
+            return block
+        following = block.next()
+        if following.position() <= block.position():
+            break
+        block = following
+        guard += 1
+    return None
+
+
+class TestNativeBlockFormatting:
     """page_config.text_background_color / show_header_background_color.
 
-    The global settings wrap every matching line (body text / show
-    header) in a full-width one-cell background table.  QTextDocument
-    ignores padding/margin on ``width: 100%`` divs, so the block is a
-    table: Qt honours the cell padding and the table's bottom margin,
-    keeping blocks apart and the text off the edges.  A block line has
-    no ``<p>`` wrapper (``<p><table>`` is invalid HTML and breaks Qt),
-    and an explicit ==…== highlight nests inside the global block.
+    Qt 6 ignores padding/margins on ``width: 100%`` CSS blocks, so the
+    exporter emits invisible ``[[BG_START:#RRGGBB]]`` … ``[[BG_END]]``
+    sentinels and rewrites them into ``QTextBlockFormat`` state after
+    parsing.  A ``[[PAGE_BREAK]]`` sentinel becomes
+    ``PageBreak_AlwaysBefore`` on its block.  No marker may survive as
+    visible text.
     """
 
-    def test_body_line_renders_full_width_block_table(
+    def test_body_text_background_becomes_native_block_format(
         self, tmp_path: Path,
     ) -> None:
-        """A configured text background renders the block around the line."""
+        """The configured text background paints the body block natively."""
         rec = _make_resolved_recording(
             lines=[ResolvedLine(elements=[ResolvedElement(text="Some text")])],
         )
@@ -1689,15 +1703,19 @@ class TestGlobalBlockBackground:
         result, html = _export_capture_html(doc, out_path)
 
         assert _assert_pdf_created(result) == 1
+        assert "[[BG_START:#f3f4f6]]" in html
+        from bootleg_catalog.core.layout_pdf_exporter import _make_text_document
+
+        native = _make_text_document(html, doc.layout.page_config)
+        block = _find_text_block(native, "Some text")
+        assert block is not None, "the body line must survive formatting"
+        fmt = block.blockFormat()
+        assert fmt.background().color().name() == "#f3f4f6"
         assert (
-            '<table width="100%" cellspacing="0" cellpadding="0" border="0" '
-            'style="background-color: #f3f4f6; margin-bottom: 4px; '
-            'font-family:&quot;Helvetica&quot;; '
-            f"font-size:{_BODY_FONT_SIZE_PT}pt; color:#000000;\">"
-            '<tr><td style="padding: 6px 10px;">Some text</td></tr></table>'
-        ) in html
-        # No <p> wrapper: <p><table> is invalid HTML and breaks Qt.
-        assert "<p" not in html
+            fmt.leftMargin(), fmt.rightMargin(),
+            fmt.topMargin(), fmt.bottomMargin(),
+        ) == (10, 10, 4, 4), "the block keeps its padding margins"
+        assert "[[BG_" not in native.toPlainText(), "markers must never render"
 
     def test_show_header_uses_show_header_background(
         self, tmp_path: Path,
@@ -1715,23 +1733,23 @@ class TestGlobalBlockBackground:
         result, html = _export_capture_html(doc, out_path)
 
         assert _assert_pdf_created(result) == 1
-        assert (
-            '<table width="100%" cellspacing="0" cellpadding="0" border="0" '
-            'style="background-color: #E5E7EB; margin-bottom: 4px; '
-            'page-break-after: avoid; '
-            'font-family:&quot;Helvetica&quot;; font-weight:bold; '
-            f"font-size:{_HEADER_FONT_SIZE_PT}pt; color:#000000;\">"
-            "<tr><td style=\"padding: 6px 10px;\">Test Show</td></tr></table>"
-        ) in html
+        from bootleg_catalog.core.layout_pdf_exporter import _make_text_document
+
+        native = _make_text_document(html, doc.layout.page_config)
+        header = _find_text_block(native, "Test Show")
+        assert header is not None
+        assert header.blockFormat().background().color().name() == "#e5e7eb"
         # The body line keeps its plain paragraph, untouched by the
         # show-header background.
+        body = _find_text_block(native, "Body text")
+        assert body is not None
+        assert body.blockFormat().background().color().name() != "#e5e7eb"
         assert (
             '<p style="margin:0; font-family:&quot;Helvetica&quot;; '
             f"font-size:{_BODY_FONT_SIZE_PT}pt; color:#000000;\">Body text</p>"
         ) in html
-        assert '<td style="padding: 6px 10px;">Body text' not in html
 
-    def test_explicit_highlight_nests_inside_global_block(
+    def test_explicit_highlight_nests_inside_global_background(
         self, tmp_path: Path,
     ) -> None:
         """An explicit highlight wins per element, inside the global block."""
@@ -1752,18 +1770,122 @@ class TestGlobalBlockBackground:
         result, html = _export_capture_html(doc, out_path)
 
         assert _assert_pdf_created(result) == 1
-        outer = (
-            '<table width="100%" cellspacing="0" cellpadding="0" border="0" '
-            'style="background-color: #E5E7EB; margin-bottom: 4px;'
-        )
         inner = (
             '<div style="background-color:#f3f4f6; padding: 8px 12px;'
             ' margin: 4px 0; width: 100%; box-sizing: border-box;">'
         )
-        assert outer in html and inner in html
-        assert html.index(outer) < html.index(inner), (
-            "the global block wraps; the explicit highlight nests inside it"
+        assert inner in html, "the element highlight keeps its own block"
+        from bootleg_catalog.core.layout_pdf_exporter import _make_text_document
+
+        native = _make_text_document(html, doc.layout.page_config)
+        block = _find_text_block(native, "marked")
+        assert block is not None
+        assert block.blockFormat().background().color().name() == "#e5e7eb", (
+            "the global background wraps the highlighted line"
         )
+
+    def test_native_formatting_sets_page_break_policy(self) -> None:
+        """``[[PAGE_BREAK]]`` becomes PageBreak_AlwaysBefore, then vanishes."""
+        from PySide6.QtGui import QTextBlockFormat
+
+        from bootleg_catalog.core.layout_pdf_exporter import _make_text_document
+
+        html = (
+            "<html><body><p>Intro</p>"
+            "<p>[[PAGE_BREAK]]Forced target</p></body></html>"
+        )
+
+        native = _make_text_document(html, PageConfig(), 300.0)
+
+        block = _find_text_block(native, "Forced target")
+        assert block is not None
+        policy = block.blockFormat().pageBreakPolicy()
+        assert policy & (
+            QTextBlockFormat.PageBreakFlag.PageBreak_AlwaysBefore
+        ), "the sentinel must set the native page-break policy"
+        assert "[[PAGE_BREAK]]" not in native.toPlainText()
+
+    def test_forced_block_starts_a_new_page(self) -> None:
+        """A block carrying the sentinel begins the next page."""
+        from bootleg_catalog.core.layout_pdf_exporter import _make_text_document
+
+        filler = "".join(f"<p>Filler {i}</p>" for i in range(8))
+        plain_html = f"<html><body>{filler}<p>Forced target</p></body></html>"
+        forced_html = (
+            f"<html><body>{filler}"
+            "<p>[[PAGE_BREAK]]Forced target</p></body></html>"
+        )
+        page_h = 300.0
+
+        plain = _make_text_document(plain_html, PageConfig(), page_h)
+        plain_block = _find_text_block(plain, "Forced target")
+        assert plain_block is not None
+        plain_top = plain.documentLayout().blockBoundingRect(plain_block).top()
+        assert plain_top < page_h, "fixture drift: target starts on page 1"
+
+        forced = _make_text_document(forced_html, PageConfig(), page_h)
+        forced_block = _find_text_block(forced, "Forced target")
+        assert forced_block is not None
+        forced_top = forced.documentLayout().blockBoundingRect(
+            forced_block
+        ).top()
+        assert page_h - 1.0 <= forced_top < 2 * page_h, (
+            "the forced block must start at the top of page 2"
+        )
+
+    def test_native_background_preserves_alignment(self) -> None:
+        """Background formatting must not reset a centred block to left."""
+        from PySide6.QtCore import Qt
+
+        from bootleg_catalog.core.layout_pdf_exporter import _make_text_document
+
+        html = (
+            '<html><body><p align="center">'
+            "[[BG_START:#f3f4f6]]Centered[[BG_END]]"
+            "</p></body></html>"
+        )
+
+        doc = _make_text_document(html, PageConfig())
+
+        block = _find_text_block(doc, "Centered")
+        assert block is not None
+        fmt = block.blockFormat()
+        assert fmt.background().color().name() == "#f3f4f6"
+        assert fmt.alignment() & Qt.AlignmentFlag.AlignHCenter, (
+            "the existing block alignment must survive the background pass"
+        )
+
+    def test_header_content_offset_clears_the_band(self) -> None:
+        """Body text starts at band_bottom + the content gap."""
+        from bootleg_catalog.core.layout_pdf_exporter import (
+            _CHROME_CONTENT_GAP_PX,
+            _chrome_ops,
+            _header_content_offset,
+            _margins_px,
+            _resolve_slot_row,
+        )
+        from bootleg_catalog.models.layout_model import HeaderConfig, TextSlot
+
+        page_config = PageConfig(margin_top_mm=5.0)
+        header = HeaderConfig(
+            enabled=True, scope="all", center=TextSlot(text="Chrome"),
+        )
+        row = _resolve_slot_row(header, _make_recording())
+        ops = _chrome_ops(
+            row, page_config, at_top=True, family="Helvetica",
+        )
+
+        band = next(op for op in ops if op.kind == "band")
+        band_bottom = band.rect[1] + band.rect[3]
+        offset = _header_content_offset(ops, page_config)
+
+        assert offset == band_bottom + _CHROME_CONTENT_GAP_PX
+        assert offset > _margins_px(page_config)[0], (
+            "the band sits lower than the bare top margin"
+        )
+        assert _header_content_offset([], page_config) == (
+            _margins_px(page_config)[0]
+        ), "no band leaves the body at the top margin"
 
 
 # ---------------------------------------------------------------------------
@@ -1942,6 +2064,7 @@ class TestQtPagination:
         content comes back byte-identical (no gratuitous white pages).
         """
         from bootleg_catalog.core.layout_pdf_exporter import (
+            _PAGE_BREAK_MARKER,
             _avoid_straddle_breaks,
             build_document_html,
         )
@@ -1952,7 +2075,7 @@ class TestQtPagination:
         fixed = _avoid_straddle_breaks(html, doc.layout.page_config)
 
         assert fixed == html, "fitting content must keep its natural flow"
-        assert "page-break-before" not in fixed
+        assert _PAGE_BREAK_MARKER not in fixed
 
     def test_recording_straddling_page_break_moves_whole(
         self, tmp_path: Path,
@@ -2010,6 +2133,7 @@ class TestQtPagination:
         from bootleg_catalog.core.field_resolver import FieldResolver
         from bootleg_catalog.core.layout_text import parse_layout_lines
         from bootleg_catalog.core.layout_pdf_exporter import (
+            _PAGE_BREAK_MARKER,
             _avoid_straddle_breaks,
             _measure_wrappers,
             build_document_html,
@@ -2035,7 +2159,7 @@ class TestQtPagination:
 
         fixed = _avoid_straddle_breaks(html, doc.layout.page_config)
 
-        assert "page-break-before: always" in fixed, (
+        assert _PAGE_BREAK_MARKER in fixed, (
             "the straddling recording must receive a forced break"
         )
         page_h = float(usable_height_px(doc.layout.page_config))
@@ -2070,7 +2194,7 @@ class TestQtPagination:
         from bootleg_catalog.core.field_resolver import FieldResolver
         from bootleg_catalog.core.layout_text import parse_layout_lines
         from bootleg_catalog.core.layout_pdf_exporter import (
-            _AVOID_FORCED_MARKER,
+            _PAGE_BREAK_MARKER,
             _avoid_straddle_breaks,
             _make_text_document,
             _measure_wrappers,
@@ -2126,20 +2250,23 @@ class TestQtPagination:
             margin_bottom_mm=11.58,
         )
         doc = _make_document(
-            recordings=[_make_long_recording(26), shot_rec],
+            recordings=[_make_long_recording(43), shot_rec],
             page_config=page_config,
         )
         html = build_document_html(doc)
         page_h = float(usable_height_px(page_config))
 
         # The bug symptom, before the pass: the screenshot row and the
-        # tail text of the SAME recording sit on different pages.
+        # tail text of the SAME recording sit on different pages (the
+        # tail's last line runs onto page 2 while the image stays on 1).
         unfixed = _make_text_document(html, page_config, page_h)
         unfixed_layout = unfixed.documentLayout()
         unfixed_target = wrapper_frames(unfixed)[1]
         tail = tail_block(unfixed)
         assert tail is not None
-        tail_page = int(unfixed_layout.blockBoundingRect(tail).top() // page_h)
+        tail_page = int(
+            unfixed_layout.blockBoundingRect(tail).bottom() // page_h
+        )
         image_pages = {
             int(unfixed_layout.frameBoundingRect(child).top() // page_h)
             for child in unfixed_target.childFrames()
@@ -2151,12 +2278,12 @@ class TestQtPagination:
 
         fixed = _avoid_straddle_breaks(html, page_config)
 
-        forced_at = fixed.find(_AVOID_FORCED_MARKER)
+        forced_at = fixed.find(_PAGE_BREAK_MARKER)
         assert forced_at != -1, (
             "the nested-table overflow must force a break"
         )
-        assert fixed.count(_AVOID_FORCED_MARKER) == 1
-        assert fixed.find("Line 025") < forced_at < fixed.find("Tail one"), (
+        assert fixed.count(_PAGE_BREAK_MARKER) == 1
+        assert fixed.find("Line 042") < forced_at < fixed.find("Tail one"), (
             "the break must sit on the second recording, not the filler"
         )
 
@@ -2194,11 +2321,11 @@ class TestQtPagination:
     ) -> None:
         """Wrapper extents are the table's geometry, padding included.
 
-        The extent must reach past the last text block (the nested
-        block-background table's cell padding and margin belong to the
-        recording) but must stop before the wrapper's own bottom
-        margin, which is the gap to the next recording — a margin
-        crossing a page boundary is whitespace, not a split.
+        The extent must cover the nested block formatting (native block
+        padding belongs to the recording) but must stop before the
+        wrapper's own bottom margin, which is the gap to the next
+        recording — a margin crossing a page boundary is whitespace, not
+        a split.
         """
         from PySide6.QtGui import QTextTable
 
@@ -2235,17 +2362,27 @@ class TestQtPagination:
 
         block = document.firstBlock()
         text_bottom = None
+        last_block = None
         while block.isValid():
             if block.text().strip():
                 text_bottom = layout.blockBoundingRect(block).bottom()
+                last_block = block
             following = block.next()
             if following.position() <= block.position():
                 break
             block = following
-        assert text_bottom is not None
-        assert bottom > text_bottom, (
-            "the nested block table's padding/margin is part of the "
-            "recording extent"
+        assert text_bottom is not None and last_block is not None
+        # Native background formatting puts the padding INSIDE the last
+        # block (top/bottom margin 4 px), so its rect already ends the
+        # recording's content — no extra nested-table padding follows.
+        assert last_block.blockFormat().bottomMargin() == 4.0, (
+            "the native background block carries its own padding"
+        )
+        assert bottom == text_bottom, (
+            "the extent ends with the padded block, not the gap"
+        )
+        assert bottom < raw.bottom(), (
+            "the inter-recording gap stays outside the content extent"
         )
 
 

@@ -311,3 +311,67 @@ def test_rip_scanner_module_is_pure() -> None:
         "bootleg_catalog.database",
     ):
         assert token not in source, token
+
+
+# ---------------------------------------------------------------------------
+# Blu-ray: index.bdmv and universal video extensions
+# ---------------------------------------------------------------------------
+
+def test_detect_bdmv_stream_folder_returns_m2ts(tmp_path: Path) -> None:
+    """A BDMV/STREAM folder with .m2ts files is a valid Blu-ray rip."""
+    rip = _make_bluray_rip(tmp_path / "disc")
+
+    result = detect_rip(rip)
+
+    assert result is not None
+    assert result.rip_kind == "bluray"
+    assert [Path(p).suffix.lower() for p in result.video_files] == [
+        ".m2ts",
+        ".m2ts",
+    ]
+    assert result.video_files == sorted(result.video_files)
+
+
+def test_detect_bluray_with_index_bdmv_returns_m2ts(tmp_path: Path) -> None:
+    """BDMV/index.bdmv confirms the disc and the .m2ts streams are returned."""
+    rip = _make_bluray_rip(tmp_path / "disc")
+    (rip / "BDMV" / "index.bdmv").write_bytes(b"I" * 8)
+
+    result = detect_rip(rip)
+
+    assert result is not None
+    assert result.rip_kind == "bluray"
+    assert [Path(p).name for p in result.video_files] == [
+        "00000.m2ts",
+        "00001.m2ts",
+    ]
+
+
+def test_bdmv_index_allows_mts_streams(tmp_path: Path) -> None:
+    """index.bdmv + STREAM/*.mts is recognised as a Blu-ray rip."""
+    disc = tmp_path / "disc"
+    bdmv = disc / "BDMV"
+    stream = bdmv / "STREAM"
+    stream.mkdir(parents=True)
+    (bdmv / "index.bdmv").write_bytes(b"I" * 8)
+    (stream / "00000.mts").write_bytes(b"M" * 10)
+
+    result = detect_rip(disc)
+
+    assert result is not None
+    assert result.rip_kind == "bluray"
+    assert [Path(p).name for p in result.video_files] == ["00000.mts"]
+
+
+def test_scanner_accepts_mpg_and_m2ts_extensions() -> None:
+    """The shared video-extension set covers legacy and Blu-ray formats."""
+    from bootleg_catalog.core.scanner import (
+        SUPPORTED_EXTENSIONS,
+        is_supported_video,
+    )
+
+    assert ".mpg" in SUPPORTED_EXTENSIONS
+    assert ".m2ts" in SUPPORTED_EXTENSIONS
+    assert is_supported_video("show.mpg")
+    assert is_supported_video("BDMV/STREAM/00000.M2TS")
+    assert not is_supported_video("notes.txt")

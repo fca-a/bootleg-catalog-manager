@@ -54,6 +54,7 @@ from bootleg_catalog.core.settings_service import (
     load_settings,
     save_settings,
 )
+from bootleg_catalog.core.scanner import VIDEO_FILE_FILTER
 from bootleg_catalog.models.export_recording import ExportRecording
 from bootleg_catalog.ui.dialogs.about_dialog import AboutDialog
 from bootleg_catalog.ui.dialogs.divergence_resolution_dialog import (
@@ -781,7 +782,7 @@ class ExportPreviewWindow(QMainWindow):
             self,
             "Select Media File",
             "",
-            "Video files (*.mkv *.mp4 *.avi *.mov *.ts *.flv *.webm);;All files (*)",
+            VIDEO_FILE_FILTER,
         )
         if not paths:
             return

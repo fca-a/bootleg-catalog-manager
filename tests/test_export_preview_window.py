@@ -1605,6 +1605,25 @@ class TestExportPreviewWindow:
             win._on_add_recording()
         assert service.session.recording_count == 0
 
+    def test_add_recording_dialog_uses_universal_video_filter(
+        self, qt_app,
+    ) -> None:
+        """The picker lists every container FFmpeg/FFprobe supports."""
+        from bootleg_catalog.core.scanner import VIDEO_FILE_FILTER
+
+        service = _make_service()
+        win = ExportPreviewWindow(service)
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.QFileDialog.getOpenFileNames",
+            return_value=([], ""),
+        ) as mock_dialog:
+            win._on_add_recording()
+
+        assert mock_dialog.call_args.args[3] == VIDEO_FILE_FILTER
+        assert ".mpg" in VIDEO_FILE_FILTER
+        assert ".m2ts" in VIDEO_FILE_FILTER
+        assert "*.divx" in VIDEO_FILE_FILTER
+
     def test_add_recording_probe_error(self, qt_app) -> None:
         """probe_recording_from_path raises → warning shown, session unchanged."""
         service = _make_service()

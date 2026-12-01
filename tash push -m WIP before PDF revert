@@ -1,0 +1,23 @@
+warning: in the working copy of 'src/bootleg_catalog/app/main.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/bootleg_catalog/core/export_session_service.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/bootleg_catalog/core/field_registry.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/bootleg_catalog/models/export_recording.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/bootleg_catalog/ui/dialogs/export_recording_dialog.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/bootleg_catalog/ui/export_preview_window.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_export_recording.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_export_recording_dialogs.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_field_registry.py', LF will be replaced by CRLF the next time Git touches it
+ src/bootleg_catalog/app/main.py                    |  43 [32m+[m[31m-[m
+ src/bootleg_catalog/core/export_session_service.py |   9 [32m+[m
+ src/bootleg_catalog/core/field_registry.py         |   4 [32m+[m
+ src/bootleg_catalog/core/layout_pdf_exporter.py    | 672 [32m++++++++++++[m[31m---------[m
+ src/bootleg_catalog/models/export_recording.py     |   3 [32m+[m
+ .../ui/dialogs/export_recording_dialog.py          |  13 [32m+[m
+ src/bootleg_catalog/ui/export_preview_window.py    |  79 [32m++[m[31m-[m
+ tests/test_export_preview_window.py                | 143 [32m+++++[m
+ tests/test_export_recording.py                     |   2 [32m+[m
+ tests/test_export_recording_dialogs.py             |  35 [32m++[m
+ tests/test_field_registry.py                       |  46 [32m+[m[31m-[m
+ tests/test_layout_pdf_exporter.py                  | 209 [32m+++[m[31m----[m
+ tests/test_session_store.py                        |  37 [32m++[m
+ 13 files changed, 867 insertions(+), 428 deletions(-)

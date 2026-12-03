@@ -480,17 +480,14 @@ def _line_spans(line: ResolvedLine, *, highlight: bool = True) -> str:
 def _body_line_html(
     line_html: str, hex_color: str | None, font_css: str,
 ) -> str:
-    """Wrap one body line's spans with the global native background.
-
-    A full-width highlight div is a block already and rides as-is (a
-    ``<p>`` around a block is invalid HTML); plain/inline lines keep the
-    paragraph wrapper.  The global background is a marker range, not
-    CSS, so Qt can turn it into a native block background.
-    """
-    content = _apply_global_bg(line_html, hex_color)
-    if line_html.startswith("<div "):
-        return content
-    return f'<p style="margin:0; {font_css}">{content}</p>'
+    inner = f'<p style="margin:0; {font_css}">{line_html}</p>'
+    if hex_color:
+        return (
+            f'<table width="100%" cellspacing="0" cellpadding="0" border="0" '
+            f'style="background-color:{hex_color};">'
+            f'<tr><td style="padding:4px 8px;">{inner}</td></tr></table>'
+        )
+    return inner
 
 
 # Physical mapping at the 96 DPI the Preview and this exporter share.
@@ -735,13 +732,9 @@ def build_document_html(
         # enforces it (see _avoid_straddle_breaks).
         last_header_idx = len(section.header_lines) - 1
         for line_idx, line in enumerate(section.header_lines):
-            # Headers keep inline styling (highlight:False): the whole
-            # line already rides in a block-level <div>, and a nested
-            # highlight div would split it.  The configured show-header
-            # background becomes a native block format via markers.
-            spans = _apply_global_bg(_line_spans(line, highlight=False), header_bg)
+            spans = _line_spans(line, highlight=False)
             bold_css = "font-weight:bold;" if line_idx == last_header_idx else ""
-            body.append(
+            div_html = (
                 f'<div style="margin:0; padding:0; '
                 f'page-break-after: avoid; '
                 f'font-family:&quot;{_esc(header_font)}&quot;; '
@@ -749,6 +742,15 @@ def build_document_html(
                 f'font-size:{_HEADER_FONT_SIZE_PT}pt; color:#000000;">'
                 f"{spans}</div>"
             )
+            if header_bg:
+                div_html = (
+                    f'<table width="100%" cellspacing="0" cellpadding="0" '
+                    f'border="0" style="background-color:{header_bg}; '
+                    f'margin-bottom:4px;">'
+                    f'<tr><td style="padding:4px 8px;">{div_html}</td></tr>'
+                    f'</table>'
+                )
+            body.append(div_html)
 
         for resolved_rec in section.recordings:
             screenshot_paths = (screenshot_paths_by_recording or {}).get(
@@ -881,10 +883,6 @@ def _apply_native_formatting(doc) -> None:
             fmt = walk.blockFormat()
             if color.isValid():
                 fmt.setBackground(color)
-            fmt.setLeftMargin(10)
-            fmt.setRightMargin(10)
-            fmt.setTopMargin(4)
-            fmt.setBottomMargin(4)
             QTextCursor(walk).setBlockFormat(fmt)
             if walk.position() >= last_position:
                 break
@@ -913,7 +911,10 @@ def _apply_native_formatting(doc) -> None:
         )
         cursor.setBlockFormat(fmt)
         cursor.removeSelectedText()
-
+        cursor.insertText("\u200b")  # zero-width space keeps the block alive
+        if os.environ.get("BOOTLEG_PDF_DEBUG") == "1":
+            print(f"[pdf] PAGE_BREAK applied on block: {block.text()[:30]!r}", flush=True)
+            
     # Defensive sweep: no marker may survive into the rendered text.
     for marker in (_BG_END_MARKER, _PAGE_BREAK_MARKER):
         while True:
@@ -993,9 +994,9 @@ _AVOID_MARKER = (
     '<table width="100%" border="0" cellspacing="0" cellpadding="0" '
     'style="page-break-inside: avoid; margin-bottom:25px;">'
 )
-# The forced page break is not a CSS property: the pass inserts the
-# [[PAGE_BREAK]] sentinel INSIDE the target's first text block, and
-# _apply_native_formatting turns it into PageBreak_AlwaysBefore.  Qt 6's
+# The forced page break is not a CSS property: the pass inserts a
+# [[PAGE_BREAK]] sentinel paragraph BEFORE the target's opening table,
+# and _apply_native_formatting turns it into PageBreak_AlwaysBefore.  Qt 6's
 # CSS parser knows only page-break-before/after and ignores even those
 # on the paragraph/table combinations this exporter uses, so the native
 # block format is the only reliable mechanism.
@@ -1005,6 +1006,18 @@ _AVOID_MARKER = (
 # native break goes on the header group's FIRST line, which carries the
 # whole group onto the next page together with its recording.
 _HEADER_MARKER = '<div style="margin:0; padding:0; '
+# The forced-break sentinel must live in a root-level paragraph of its
+# own, placed immediately BEFORE the table (or header div) that has to
+# start a fresh page.  A bare sentinel text node before a table is not a
+# reliable sibling block: Qt can merge it into the following cell's
+# first block, so the native PageBreak_AlwaysBefore then applies to the
+# inner block and the wrapper still splits across pages.  An explicit
+# zero-height paragraph keeps the break on a sibling, and Qt moves the
+# whole wrapper as a unit.
+_BREAK_PLACEHOLDER = (
+    '<p style="margin:0; padding:0; font-size:1pt; line-height:0;">'
+    f"{_PAGE_BREAK_MARKER}</p>"
+)
 # Page height used for the extra, deliberately unpaginated layout that
 # yields each wrapper's intrinsic (unbroken) height.  On a paginated
 # layout Qt moves an unbreakable row that lacks room to the next page,
@@ -1083,18 +1096,24 @@ def _marker_items(html: str) -> list[tuple[str, int, int]]:
 
 
 def _break_insert_position(html: str, pos: int, kind: str) -> int:
-    """Where to place ``[[PAGE_BREAK]]`` for the marker at *pos*.
+    """Where to place the break sentinel for the marker at *pos*.
 
-    A Show Header already opens a ``<div>`` block, so the sentinel goes
-    right after that opening tag.  A recording wrapper is a root-level
-    table: the sentinel goes BEFORE the table.  Inside a cell the
-    policy applies to the cell's first block, and Qt then lays the row
-    out across pages instead of moving the table as a unit (measured:
-    a 126 px recording inflated the document to 4151 px).
+    The sentinel must be a SIBLING paragraph before the block that has
+    to start a fresh page.  A recording wrapper is a root-level table,
+    so the sentinel goes before the wrapper's own ``<table>``.
+
+    A Show Header may be wrapped in a background ``<table>`` (when a
+    header background colour is configured); in that case the break
+    belongs before that table, not inside its cell, otherwise the
+    policy applies to the cell's first block and Qt splits the row
+    instead of moving it as a unit.  Without a background table the
+    header is a plain ``<div>`` and the break goes before it.
     """
     if kind == "header":
-        close = html.find(">", pos)
-        return close + 1 if close != -1 else pos
+        table = html.rfind("<table", 0, pos)
+        if table != -1 and html.find("</table>", table, pos) == -1:
+            return table
+        return pos
     return pos
 
 
@@ -1112,8 +1131,9 @@ def _apply_pagination(
     pass exists to prevent) — while wrapper→wrapper breaks (Fix 3's
     whole-recording priority) stay independent.
 
-    The breaks are invisible sentinels inserted into the target's first
-    block; :func:`_apply_native_formatting` converts each into
+    The breaks are zero-height sentinel paragraphs inserted as a
+    SIBLING immediately before the target table/header div;
+    :func:`_apply_native_formatting` converts each into
     ``PageBreak_AlwaysBefore`` when the measurement/render document is
     built.
     """
@@ -1143,7 +1163,7 @@ def _apply_pagination(
     cursor = 0
     for at in insertions:
         out.append(html[cursor:at])
-        out.append(_PAGE_BREAK_MARKER)
+        out.append(_BREAK_PLACEHOLDER)
         cursor = at
     out.append(html[cursor:])
     return "".join(out)
@@ -1156,6 +1176,11 @@ def _wrapper_extents(doc) -> list[tuple[float, float]]:
     nested screenshot tables and block padding/margins are included.
     The wrapper's bottom margin is the inter-recording gap, not content,
     so it is subtracted from the extent.
+
+    Background ``<table>``s (header/body grey blocks) are also 1x1
+    root-level tables, but they carry NO bottom margin. Recording
+    wrappers carry ``margin-bottom:25px``. Skip the background tables
+    so the wrapper inventory matches ``html.count(_AVOID_MARKER)``.
     """
     from PySide6.QtGui import QTextTable
 
@@ -1165,9 +1190,11 @@ def _wrapper_extents(doc) -> list[tuple[float, float]]:
         if not isinstance(frame, QTextTable):
             continue
         if frame.rows() != 1 or frame.columns() != 1:
-            continue  # not a recording wrapper
-        rect = layout.frameBoundingRect(frame)
+            continue
         margin = float(frame.frameFormat().bottomMargin())
+        if margin < 5.0:
+            continue  # background table, not a recording wrapper
+        rect = layout.frameBoundingRect(frame)
         extents.append((float(rect.top()), float(rect.bottom()) - margin))
     return extents
 

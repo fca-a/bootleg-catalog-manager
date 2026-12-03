@@ -71,6 +71,7 @@ class ExportRecording:
     # Free text; NFT (Not For Trade) / NFTF (Not For Trade Forever) are
     # the default suggestions (see settings_service).
     trade_status: str | None = None
+    trade_rule: str | None = None
     audio_source: str | None = None
     video_source: str | None = None
     master: str | None = None

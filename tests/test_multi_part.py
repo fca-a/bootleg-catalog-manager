@@ -56,11 +56,21 @@ def test_parts_mismatched_source_path_raises() -> None:
 
 
 # 3
-def test_parts_three_entries_raises() -> None:
-    with pytest.raises(ValueError, match="At most two parts are supported"):
+def test_parts_three_entries_are_allowed() -> None:
+    rec = ExportRecording(
+        source_path="/videos/a.mkv",
+        parts=("/videos/a.mkv", "/videos/b.mkv", "/videos/c.mkv"),
+    )
+    assert rec.parts == ("/videos/a.mkv", "/videos/b.mkv", "/videos/c.mkv")
+    assert rec.is_multi_part is True
+
+
+# 3b
+def test_parts_must_not_repeat_a_path() -> None:
+    with pytest.raises(ValueError, match="repeat"):
         ExportRecording(
             source_path="/videos/a.mkv",
-            parts=("/videos/a.mkv", "/videos/b.mkv", "/videos/c.mkv"),
+            parts=("/videos/a.mkv", "/videos/a.mkv"),
         )
 
 
@@ -264,3 +274,83 @@ def test_screenshot_split_invariants() -> None:
         screenshot_split=0,
     )
     ExportRecording(source_path="/videos/a.mkv", screenshot_paths=["1.jpg"])
+
+
+# --- N-part screenshot splits -------------------------------------------------
+
+_THREE_PARTS = ("/videos/a.mkv", "/videos/b.mkv", "/videos/c.mkv")
+_SEVEN_SHOTS = [f"/shots/{index}.jpg" for index in range(1, 8)]
+
+
+def test_single_part_splits_default_and_empty_are_allowed() -> None:
+    ExportRecording(source_path="/videos/a.mkv", screenshot_splits=None)
+    ExportRecording(source_path="/videos/a.mkv", screenshot_splits=())
+
+
+def test_single_part_non_empty_splits_raise() -> None:
+    with pytest.raises(ValueError, match="single-part"):
+        ExportRecording(
+            source_path="/videos/a.mkv",
+            screenshot_paths=["1.jpg", "2.jpg"],
+            screenshot_splits=(1,),
+        )
+
+
+def test_three_part_recording_is_valid() -> None:
+    rec = ExportRecording(
+        source_path=_THREE_PARTS[0],
+        parts=_THREE_PARTS,
+        screenshot_paths=_SEVEN_SHOTS,
+    )
+    assert rec.is_multi_part is True
+    assert rec.parts == _THREE_PARTS
+
+
+def test_three_part_explicit_splits_map_screenshots() -> None:
+    rec = ExportRecording(
+        source_path=_THREE_PARTS[0],
+        parts=_THREE_PARTS,
+        screenshot_paths=_SEVEN_SHOTS,
+        screenshot_splits=(2, 5),
+    )
+    assert rec.screenshot_part_index(99) == (0, 0, 1, 1, 1, 2, 2)
+
+
+def test_three_part_splits_must_be_strictly_increasing() -> None:
+    with pytest.raises(ValueError, match="strictly increasing"):
+        ExportRecording(
+            source_path=_THREE_PARTS[0],
+            parts=_THREE_PARTS,
+            screenshot_paths=_SEVEN_SHOTS,
+            screenshot_splits=(5, 2),
+        )
+
+
+def test_three_part_splits_must_be_in_range() -> None:
+    with pytest.raises(ValueError, match="between 0 and 7"):
+        ExportRecording(
+            source_path=_THREE_PARTS[0],
+            parts=_THREE_PARTS,
+            screenshot_paths=_SEVEN_SHOTS,
+            screenshot_splits=(2, 8),
+        )
+
+
+def test_split_fields_are_mutually_exclusive() -> None:
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        ExportRecording(
+            source_path=_THREE_PARTS[0],
+            parts=_THREE_PARTS,
+            screenshot_paths=_SEVEN_SHOTS,
+            screenshot_split=2,
+            screenshot_splits=(2, 5),
+        )
+
+
+def test_three_part_without_splits_evenly_distributes() -> None:
+    rec = ExportRecording(
+        source_path=_THREE_PARTS[0],
+        parts=_THREE_PARTS,
+        screenshot_paths=_SEVEN_SHOTS,
+    )
+    assert rec.screenshot_part_index(99) == (0, 0, 0, 1, 1, 2, 2)

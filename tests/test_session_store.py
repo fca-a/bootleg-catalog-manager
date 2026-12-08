@@ -6,7 +6,7 @@ import inspect
 import json
 import os
 import zipfile
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -1086,6 +1086,99 @@ def test_v3_manifest_without_screenshot_split_loads_as_none(
     assert loaded.recordings[0].screenshot_split is None
     # v3 recordings do carry parts; the split key is the only v4 addition.
     assert loaded.recordings[0].parts == (_SOURCE_PATH,)
+
+
+# ---------------------------------------------------------------------------
+# N-part recordings: screenshot_splits
+# ---------------------------------------------------------------------------
+
+_PART_C = "D:/media/show-part3.mkv"
+
+
+def test_three_part_recording_with_splits_round_trips(tmp_path: Path) -> None:
+    rec = ExportRecording(
+        source_path=_PART_A,
+        parts=(_PART_A, _PART_B, _PART_C),
+        screenshot_paths=[f"D:/shots/p{index}.jpg" for index in range(1, 8)],
+        screenshot_splits=(2, 5),
+    )
+    data = SessionData(
+        display_name="Tres Partes",
+        layout=_layout(),
+        recordings=[rec],
+    )
+
+    path = save_session(data, tmp_path / "three.bootleg")
+    with zipfile.ZipFile(path, "r") as zf:
+        manifest = json.loads(zf.read(MANIFEST_NAME))
+    blob = manifest["recordings"][0]
+    assert blob["parts"] == [_PART_A, _PART_B, _PART_C]
+    assert blob["screenshot_splits"] == [2, 5]
+    assert blob["screenshot_split"] is None
+
+    got = load_session(path).recordings[0]
+    assert got.parts == (_PART_A, _PART_B, _PART_C)
+    assert got.screenshot_splits == (2, 5)
+    assert got.screenshot_split is None
+    assert got.screenshot_part_index(99) == (0, 0, 1, 1, 1, 2, 2)
+
+
+def test_legacy_two_part_split_loads_without_splits(tmp_path: Path) -> None:
+    blob = {
+        key: value
+        for key, value in asdict(_full_recording()).items()
+        if key != "screenshot_splits"
+    }
+    blob["source_path"] = _PART_A
+    blob["parts"] = [_PART_A, _PART_B]
+    blob["screenshot_paths"] = [
+        "D:/shots/p1.jpg", "D:/shots/p2.jpg", "D:/shots/p3.jpg",
+    ]
+    blob["screenshot_split"] = 3
+    blob["manual_paths"] = sorted(blob["manual_paths"])
+    manifest = {
+        "format_version": 4,
+        "display_name": "Legado",
+        "created_at": _CREATED_AT,
+        "modified_at": _CREATED_AT,
+        "layout": _layout().to_dict(),
+        "recordings": [blob],
+        "screenshots": [],
+    }
+    path = _write_manifest_zip(tmp_path / "legacy.bootleg", manifest)
+
+    loaded = load_session(path)
+    rec = loaded.recordings[0]
+    assert rec.parts == (_PART_A, _PART_B)
+    assert rec.screenshot_split == 3
+    assert rec.screenshot_splits is None
+
+    resaved = save_session(loaded, tmp_path / "legacy-resaved.bootleg")
+    with zipfile.ZipFile(resaved, "r") as zf:
+        new_blob = json.loads(zf.read(MANIFEST_NAME))["recordings"][0]
+    assert new_blob["screenshot_split"] == 3
+    assert new_blob["screenshot_splits"] is None
+
+
+def test_single_part_with_legacy_split_round_trips(tmp_path: Path) -> None:
+    shots = ["D:/shots/a.jpg", "D:/shots/b.jpg", "D:/shots/c.jpg"]
+    rec = replace(_full_recording(screenshots=shots), screenshot_split=3)
+    data = SessionData(
+        display_name="Split Simples",
+        layout=_layout(),
+        recordings=[rec],
+    )
+
+    path = save_session(data, tmp_path / "single-split.bootleg")
+    with zipfile.ZipFile(path, "r") as zf:
+        blob = json.loads(zf.read(MANIFEST_NAME))["recordings"][0]
+    assert blob["screenshot_split"] == 3
+    assert blob["screenshot_splits"] is None
+
+    got = load_session(path).recordings[0]
+    assert got.parts == (_SOURCE_PATH,)
+    assert got.screenshot_split == 3
+    assert got.screenshot_splits is None
 
 
 # ---------------------------------------------------------------------------

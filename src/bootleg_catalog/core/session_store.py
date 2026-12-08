@@ -213,6 +213,12 @@ def _build_manifest(
         # v4: every recording carries its screenshot split (null =
         # caller-computed default).
         rec_out["screenshot_split"] = recording.screenshot_split
+        # N-part splits are additive and only written when set; a
+        # manifest without the key loads as None.
+        if recording.screenshot_splits is not None:
+            rec_out["screenshot_splits"] = list(recording.screenshot_splits)
+        else:
+            rec_out["screenshot_splits"] = None
         # ``is_rip`` round-trips via asdict like every other field;
         # manifests without the key load as False, so the format
         # version stays 4.
@@ -378,6 +384,13 @@ def _session_from_manifest(
         # loads as ``None``; callers compute the default split.
         if "screenshot_split" not in fields:
             fields["screenshot_split"] = None
+        # N-part splits are newer than the legacy field; a missing key
+        # also loads as ``None``.  The model rejects both being set.
+        raw_splits = fields.get("screenshot_splits")
+        if isinstance(raw_splits, list):
+            fields["screenshot_splits"] = tuple(raw_splits)
+        elif raw_splits is None:
+            fields["screenshot_splits"] = None
         recordings.append(ExportRecording(**fields))
 
     display_name = manifest.get("display_name", "")

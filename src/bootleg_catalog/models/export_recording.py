@@ -90,19 +90,22 @@ class ExportRecording:
     # --- Probe diagnostics ---
     probe_error: str | None = None
 
-    # --- Multi-part (1-2 video files treated as one entry) ---
+    # --- Multi-part (N video files treated as one entry) ---
     # Empty tuple is normalised to (source_path,) in __post_init__.
     parts: tuple[str, ...] = ()
-    # Size of the part-1 block when splitting screenshot_paths across
-    # two parts.  None = callers compute the default.  When
-    # set on a single-part recording it must equal len(screenshot_paths).
+    # Legacy two-part split: size of the part-1 block when splitting
+    # screenshot_paths across two parts.  None = callers compute the
+    # default.  When set on a single-part recording it must equal
+    # len(screenshot_paths).
     screenshot_split: int | None = None
+    # General N-part splits: boundaries between consecutive parts,
+    # strictly increasing, length len(parts) - 1 for N > 1.  Mutually
+    # exclusive with the legacy ``screenshot_split``.
+    screenshot_splits: tuple[int, ...] | None = None
 
     def __post_init__(self) -> None:
         """Normalise ``parts``/``tracks`` and validate their invariants."""
         parts = tuple(self.parts)
-        if len(parts) >= 3:
-            raise ValueError("At most two parts are supported")
         if len(parts) == 0:
             parts = (self.source_path,)
         elif parts[0] != self.source_path:
@@ -110,6 +113,8 @@ class ExportRecording:
                 f"parts[0] must equal source_path: "
                 f"{parts[0]!r} != {self.source_path!r}"
             )
+        if len(set(parts)) != len(parts):
+            raise ValueError(f"parts must not repeat a path: {parts!r}")
         self.parts = parts
 
         # Audio: tracks list the album's files and only make sense for
@@ -120,8 +125,16 @@ class ExportRecording:
                 "tracks can only be populated when is_audio is True"
             )
 
+        if self.screenshot_splits is not None:
+            self.screenshot_splits = tuple(self.screenshot_splits)
+        if self.screenshot_split is not None and self.screenshot_splits is not None:
+            raise ValueError(
+                "screenshot_split and screenshot_splits are mutually "
+                "exclusive"
+            )
+
+        count = len(self.screenshot_paths)
         if self.screenshot_split is not None:
-            count = len(self.screenshot_paths)
             if len(parts) == 1:
                 if self.screenshot_split != count:
                     raise ValueError(
@@ -135,26 +148,68 @@ class ExportRecording:
                     f"got {self.screenshot_split}"
                 )
 
+        if self.screenshot_splits is not None:
+            splits = self.screenshot_splits
+            if len(parts) == 1:
+                if splits:
+                    raise ValueError(
+                        "a single-part recording cannot set "
+                        "screenshot_splits"
+                    )
+            else:
+                if len(splits) != len(parts) - 1:
+                    raise ValueError(
+                        "screenshot_splits needs one boundary per "
+                        f"transition: expected {len(parts) - 1}, "
+                        f"got {len(splits)}"
+                    )
+                for previous, current in zip(splits, splits[1:]):
+                    if current <= previous:
+                        raise ValueError(
+                            "screenshot_splits must be strictly "
+                            f"increasing: {splits!r}"
+                        )
+                for split in splits:
+                    if not 0 <= split <= count:
+                        raise ValueError(
+                            f"screenshot_splits entry {split} must be "
+                            f"between 0 and {count}"
+                        )
+
     @property
     def is_multi_part(self) -> bool:
-        """True when this recording spans two video files."""
-        return len(self.parts) == 2
+        """True when this recording spans more than one video file."""
+        return len(self.parts) > 1
 
     def screenshot_part_index(self, split_default: int) -> tuple[int, ...]:
         """Return the part index of every screenshot, parallel to the list.
 
-        Uses ``self.screenshot_split`` when set, otherwise *split_default*
-        as the size of the part-1 block.  Single-part recordings are
-        always part ``0``.
+        ``screenshot_splits`` wins when set; the legacy two-part
+        ``screenshot_split`` is next; a single part is always ``0``.
+        With more than two parts and no explicit splits, screenshots are
+        distributed evenly across the parts.
         """
+        count = len(self.screenshot_paths)
+        if self.screenshot_splits is not None:
+            return tuple(
+                sum(1 for split in self.screenshot_splits if index >= split)
+                for index in range(count)
+            )
+        if self.screenshot_split is not None:
+            return tuple(
+                0 if index < self.screenshot_split else 1
+                for index in range(count)
+            )
         if len(self.parts) == 1:
-            return (0,) * len(self.screenshot_paths)
-        split = (
-            self.screenshot_split
-            if self.screenshot_split is not None
-            else split_default
-        )
+            return (0,) * count
+        if len(self.parts) == 2:
+            # Legacy two-part callers pass their computed default split.
+            return tuple(
+                0 if index < split_default else 1
+                for index in range(count)
+            )
+        if count == 0:
+            return ()
         return tuple(
-            0 if index < split else 1
-            for index in range(len(self.screenshot_paths))
+            index * len(self.parts) // count for index in range(count)
         )

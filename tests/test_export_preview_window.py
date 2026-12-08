@@ -2273,6 +2273,7 @@ class TestMultiPartAddFlow:
 
     P0 = "C:/media/part1.mkv"
     P1 = "C:/media/part2.mkv"
+    P2 = "C:/media/part3.mkv"
 
     # -- Deliverable 1: multi-file picker ------------------------------------
 
@@ -2306,29 +2307,22 @@ class TestMultiPartAddFlow:
             win._on_add_recording()
         mock_probe.assert_called_once_with("C:/media/solo.mkv")
 
-    def test_picker_three_paths_refused(self, qt_app) -> None:
-        """Three files → information dialog, no probe, no session change."""
+    def test_picker_three_paths_routes_to_multipart(self, qt_app) -> None:
+        """Three files → the multipart flow, never the single probe."""
         service = _make_service()
         win = ExportPreviewWindow(service)
+        paths = [self.P0, self.P1, self.P2]
         with patch(
             "bootleg_catalog.ui.export_preview_window.QFileDialog.getOpenFileNames",
-            return_value=(["C:/a.mkv", "C:/b.mkv", "C:/c.mkv"], ""),
-        ), patch(
-            "bootleg_catalog.ui.export_preview_window.QMessageBox.information"
-        ) as mock_info, patch.object(
+            return_value=(paths, ""),
+        ), patch.object(
+            win, "_start_multipart_add"
+        ) as mock_start, patch.object(
             win, "_start_background_probe"
-        ) as mock_probe, patch(
-            "bootleg_catalog.ui.export_preview_window.PartOrderDialog"
-        ) as mock_order:
+        ) as mock_probe:
             win._on_add_recording()
-        mock_info.assert_called_once()
-        assert mock_info.call_args.args[1] == "Too Many Files"
-        assert mock_info.call_args.args[2] == (
-            "You can add at most 2 files per recording. "
-            "To add more, create separate recordings."
-        )
+        mock_start.assert_called_once_with(paths)
         mock_probe.assert_not_called()
-        mock_order.assert_not_called()
         assert service.session.recording_count == 0
 
     def test_picker_two_paths_cancelled_part_order(self, qt_app) -> None:
@@ -2345,13 +2339,13 @@ class TestMultiPartAddFlow:
         ) as mock_batch:
             mock_order.return_value.exec.return_value = QDialog.DialogCode.Rejected
             win._on_add_recording()
-        mock_order.assert_called_once_with((self.P0, self.P1), win)
+        mock_order.assert_called_once_with([self.P0, self.P1], win)
         mock_batch.assert_not_called()
         assert win._multipart_thread is None
         assert service.session.recording_count == 0
 
     def test_picker_two_paths_accepted_reverses_worker_paths(self, qt_app) -> None:
-        """first_index=1 → the worker probes the reversed path order."""
+        """Reordered list → the worker probes it in the user's order."""
         service = _make_service()
         win = ExportPreviewWindow(service)
         with patch(
@@ -2367,13 +2361,57 @@ class TestMultiPartAddFlow:
             _SilentBatchProbeWorker,
         ):
             mock_order.return_value.exec.return_value = QDialog.DialogCode.Accepted
-            mock_order.return_value.first_index = 1
+            mock_order.return_value.ordered_paths = [self.P1, self.P0]
             win._on_add_recording()
         assert isinstance(win._multipart_thread, _SyncQThread)
         assert win._multipart_worker._paths == [self.P1, self.P0]
         assert win._multipart_worker.ran is True
         assert win._busy_label.text() == "Probing 0 / 2\u2026"
         assert not win._toolbar.isEnabled()
+
+    def test_picker_three_paths_accepted_probes_all_three(self, qt_app) -> None:
+        """Three files → PartOrderDialog gets all three, worker probes all."""
+        service = _make_service()
+        win = ExportPreviewWindow(service)
+        paths = [self.P0, self.P1, self.P2]
+        ordered = [self.P2, self.P0, self.P1]
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.QFileDialog.getOpenFileNames",
+            return_value=(paths, ""),
+        ), patch(
+            "bootleg_catalog.ui.export_preview_window.PartOrderDialog"
+        ) as mock_order, patch(
+            "bootleg_catalog.ui.export_preview_window.QThread",
+            _SyncQThread,
+        ), patch(
+            "bootleg_catalog.ui.export_preview_window.BatchProbeWorker",
+            _SilentBatchProbeWorker,
+        ):
+            mock_order.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            mock_order.return_value.ordered_paths = ordered
+            win._on_add_recording()
+        mock_order.assert_called_once_with(paths, win)
+        assert win._multipart_worker._paths == ordered
+        assert win._busy_label.text() == "Probing 0 / 3\u2026"
+
+    def test_three_file_reorder_builds_recording_in_order(self, qt_app) -> None:
+        """Reorder to (c, a, b) → parts/source_path follow that order."""
+        service = _make_service()
+        win = ExportPreviewWindow(service)
+        ordered = [self.P2, self.P0, self.P1]
+        recs = {
+            self.P0: _make_recording(self.P0),
+            self.P1: _make_recording(self.P1),
+            self.P2: _make_recording(self.P2),
+        }
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.AddRecordingDialog"
+        ) as mock_add:
+            mock_add.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            win._on_multipart_finished([recs[path] for path in ordered], [])
+        recording = mock_add.call_args.args[0]
+        assert recording.parts == (self.P2, self.P0, self.P1)
+        assert recording.source_path == self.P2
 
     # -- Deliverable 3: _on_multipart_finished ------------------------------
 
@@ -2415,6 +2453,85 @@ class TestMultiPartAddFlow:
         assert recording.source_path == self.P0
         assert recording.duration == 14400.0
         assert recording.file_size == 2_000_000_000
+        assert service.session.recording_count == 0
+
+    @staticmethod
+    def _three_parts() -> list[ExportRecording]:
+        """Three probed parts with distinct sizes, durations and codecs."""
+        return [
+            _make_recording(
+                TestMultiPartAddFlow.P0,
+                file_size=1_000_000, duration=100.0,
+                video_codec="h264", video_width=1920, video_height=1080,
+            ),
+            _make_recording(
+                TestMultiPartAddFlow.P1,
+                file_size=2_000_000, duration=200.0,
+                video_codec="hevc", video_width=1280, video_height=720,
+            ),
+            _make_recording(
+                TestMultiPartAddFlow.P2,
+                file_size=3_000_000, duration=300.0,
+                video_codec="av1", video_width=640, video_height=480,
+            ),
+        ]
+
+    def test_finished_three_parts_aggregates_and_uses_first_tech(
+        self, qt_app,
+    ) -> None:
+        """N > 2 sums size/duration, keeps part 1's codec/resolution."""
+        service = _make_service()
+        win = ExportPreviewWindow(service)
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.DivergenceResolutionDialog"
+        ) as mock_div, patch(
+            "bootleg_catalog.ui.export_preview_window.AddRecordingDialog"
+        ) as mock_add:
+            mock_add.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            win._on_multipart_finished(self._three_parts(), [])
+        mock_div.assert_not_called()
+        mock_add.assert_called_once()
+        recording = mock_add.call_args.args[0]
+        assert recording.file_size == 6_000_000
+        assert recording.duration == 600.0
+        assert recording.video_codec == "h264"
+        assert recording.video_width == 1920
+        assert recording.video_height == 1080
+        assert recording.parts == (self.P0, self.P1, self.P2)
+        assert recording.source_path == self.P0
+        assert recording.screenshot_split is None
+        assert recording.screenshot_splits is None
+        assert service.session.recording_count == 0
+
+    def test_finished_mixed_extensions_use_multi_part_label(
+        self, qt_app,
+    ) -> None:
+        """Differing part extensions → the generic ``multi-part`` label."""
+        service = _make_service()
+        win = ExportPreviewWindow(service)
+        parts = self._three_parts()
+        parts[1] = _make_recording(self.P1, extension=".mp4")
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.AddRecordingDialog"
+        ) as mock_add:
+            mock_add.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            win._on_multipart_finished(parts, [])
+        assert mock_add.call_args.args[0].extension == "multi-part"
+
+    def test_finished_three_parts_probe_failure_adds_nothing(
+        self, qt_app,
+    ) -> None:
+        """Any failed part in a 3-file batch → warning, no recording."""
+        service = _make_service()
+        win = ExportPreviewWindow(service)
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.QMessageBox.warning"
+        ) as mock_warn, patch(
+            "bootleg_catalog.ui.export_preview_window.AddRecordingDialog"
+        ) as mock_add:
+            win._on_multipart_finished(self._three_parts()[:2], [self.P2])
+        mock_warn.assert_called_once()
+        mock_add.assert_not_called()
         assert service.session.recording_count == 0
 
     def test_finished_divergence_cancelled_adds_nothing(self, qt_app) -> None:

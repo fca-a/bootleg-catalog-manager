@@ -510,6 +510,24 @@ class TestTwoPartSections:
         dialog.accept()
         assert dialog.result_screenshot_split is None
 
+    def test_three_part_has_no_sections_or_part_buttons(self, qt_app) -> None:
+        """N > 2 stays flat: nothing to assign, even distribution on read."""
+        dialog = ScreenshotManagerDialog(
+            ExportRecording(
+                source_path=_PART_A,
+                parts=(_PART_A, _PART_B, "C:/media/part3.mkv"),
+                screenshot_paths=list(_SHOTS),
+            ),
+        )
+
+        assert _section_headers(dialog) == []
+        assert dialog._split is None
+        assert dialog.findChild(QPushButton, "partAddButton1") is None
+        assert dialog.findChild(QPushButton, "partAddButton2") is None
+
+        dialog.accept()
+        assert dialog.result_screenshot_split is None
+
     def test_two_part_sections_computed_by_distribute_rule(
         self, qt_app,
     ) -> None:

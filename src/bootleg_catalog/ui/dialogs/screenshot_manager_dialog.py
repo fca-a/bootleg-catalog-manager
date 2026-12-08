@@ -104,7 +104,11 @@ class ScreenshotManagerDialog(QDialog):
         self._screenshot_thread: QThread | None = None
         self._screenshot_worker: ScreenshotWorker | None = None
         # Effective split: None for single-part (one section, no
-        # headers); always an int for two-part recordings.
+        # headers); always an int for two-part recordings.  N > 2 also
+        # stays flat: its part headers and "Add Image (Part N)…"
+        # buttons are hidden and every screenshot remains unassigned
+        # (the model distributes evenly on read).  Full N-part UI is
+        # deliberately out of scope here.
         self._split: int | None = None
         if len(recording.parts) == 2:
             if recording.screenshot_split is not None:

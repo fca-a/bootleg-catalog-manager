@@ -772,11 +772,11 @@ class ExportPreviewWindow(QMainWindow):
     # -- Add Recording flow ------------------------------------------------
 
     def _on_add_recording(self) -> None:
-        """Open the multi-file picker and route 1-2 files to a probe flow.
+        """Open the multi-file picker and route files to a probe flow.
 
-        One file follows the original single-probe path; two files open
-        the part-order dialog then probe both as one recording; three or
-        more are refused (a recording holds at most two parts).
+        One file follows the original single-probe path; two or more
+        files open the part-order dialog then probe them as one
+        recording.  The picker order is the initial part order.
         """
         paths, _ = QFileDialog.getOpenFileNames(
             self,
@@ -789,15 +789,7 @@ class ExportPreviewWindow(QMainWindow):
         if len(paths) == 1:
             self._start_background_probe(paths[0])
             return
-        if len(paths) == 2:
-            self._start_multipart_add(paths)
-            return
-        QMessageBox.information(
-            self,
-            "Too Many Files",
-            "You can add at most 2 files per recording. "
-            "To add more, create separate recordings.",
-        )
+        self._start_multipart_add(paths)
 
     # -- Add Video / Audio routing ------------------------------------------
 
@@ -913,21 +905,20 @@ class ExportPreviewWindow(QMainWindow):
     # -- Multi-part add flow ------------------------------------------------
 
     def _start_multipart_add(self, paths: list[str]) -> None:
-        """Ask for order, probe both files, then build a 2-part recording.
+        """Ask for the part order, then probe every file in that order.
 
         The chosen order decides which file becomes part 1 (and thus the
         recording's ``source_path``): the worker probes the list as
-        given, so reordering here is what makes the aggregate's first
-        part the user's first part.
+        given, so reordering here is what makes the first probed part
+        the user's first part.
         """
-        dialog = PartOrderDialog((paths[0], paths[1]), self)
+        dialog = PartOrderDialog(paths, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        first = dialog.first_index
-        if first is None:
-            return  # cancelled: first_index is only None on cancel
-        ordered = [paths[first], paths[1 - first]]
-        self._set_busy("Probing 0 / 2\u2026")
+        ordered = dialog.ordered_paths
+        if not ordered or len(ordered) < 2:
+            return  # defensive: OK is disabled below two items
+        self._set_busy(f"Probing 0 / {len(ordered)}\u2026")
         thread = QThread(self)
         worker = BatchProbeWorker(self._service, ordered)
         worker.moveToThread(thread)
@@ -946,22 +937,20 @@ class ExportPreviewWindow(QMainWindow):
         thread.start()
 
     def _on_multipart_progress(self, current: int, total: int) -> None:
-        """Update the busy indicator with the two-file probe progress."""
+        """Update the busy indicator with the multi-file probe progress."""
         self._busy_label.setText(f"Probing {current} / {total}\u2026")
 
     def _on_multipart_finished(self, probeds: list, failed_paths: list) -> None:
-        """Build the 2-part recording from two probed files.
+        """Build the N-part recording from the probed files.
 
-        ``probeds``: list of ExportRecording (len 2 expected);
+        ``probeds``: list of ExportRecording, in the user's part order;
         ``failed_paths``: list[str].  Any probe failure aborts before
-        the session is touched; divergent technical fields are resolved
-        through a dialog before the recording is built and confirmed
-        with :class:`AddRecordingDialog` (whose ``replace`` keeps
-        ``parts`` intact).
+        the session is touched.  Exactly two parts keep the divergence
+        dialog; three or more skip it and use part 1's values.
         """
         # From here on the flow is modal dialogs, not background work.
         self._set_busy(None)
-        if failed_paths or len(probeds) != 2:
+        if failed_paths or len(probeds) < 2:
             QMessageBox.warning(
                 self,
                 "Probe Error",
@@ -969,33 +958,51 @@ class ExportPreviewWindow(QMainWindow):
                 "Add them individually to see the specific error.",
             )
             return
-        aggregate = aggregate_parts(probeds)
-        if aggregate.divergent:
-            dialog = DivergenceResolutionDialog(
-                aggregate.parts[0],
-                aggregate.parts[1],
-                aggregate.divergent,
-                self,
-            )
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
-            aggregate = apply_resolutions(aggregate, dialog.resolutions)
+
+        aggregate = None
+        if len(probeds) == 2:
+            aggregate = aggregate_parts(probeds)
+            if aggregate.divergent:
+                dialog = DivergenceResolutionDialog(
+                    aggregate.parts[0],
+                    aggregate.parts[1],
+                    aggregate.divergent,
+                    self,
+                )
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    return
+                aggregate = apply_resolutions(aggregate, dialog.resolutions)
+
+        first = probeds[0]
+        sizes = [rec.file_size for rec in probeds if rec.file_size is not None]
+        durations = [rec.duration for rec in probeds if rec.duration is not None]
+        extensions = {rec.extension for rec in probeds}
         recording = ExportRecording(
-            source_path=probeds[0].source_path,
-            extension=probeds[0].extension,
-            file_size=aggregate.file_size,
-            duration=aggregate.duration,
-            container_format=probeds[0].container_format,
-            video_codec=aggregate.video_codec,
-            video_width=aggregate.video_width,
-            video_height=aggregate.video_height,
-            frame_rate=aggregate.frame_rate,
-            pixel_format=probeds[0].pixel_format,
-            audio_codec=aggregate.audio_codec,
-            audio_channels=aggregate.audio_channels,
-            audio_sample_rate=aggregate.audio_sample_rate,
-            audio_bitrate=aggregate.audio_bitrate,
-            parts=(probeds[0].source_path, probeds[1].source_path),
+            source_path=first.source_path,
+            extension=(
+                first.extension if len(extensions) == 1 else "multi-part"
+            ),
+            file_size=sum(sizes) if sizes else None,
+            duration=sum(durations) if durations else None,
+            container_format=first.container_format,
+            video_codec=(
+                aggregate.video_codec if aggregate else first.video_codec
+            ),
+            video_width=(
+                aggregate.video_width if aggregate else first.video_width
+            ),
+            video_height=(
+                aggregate.video_height if aggregate else first.video_height
+            ),
+            frame_rate=first.frame_rate,
+            pixel_format=first.pixel_format,
+            audio_codec=(
+                aggregate.audio_codec if aggregate else first.audio_codec
+            ),
+            audio_channels=first.audio_channels,
+            audio_sample_rate=first.audio_sample_rate,
+            audio_bitrate=first.audio_bitrate,
+            parts=tuple(rec.source_path for rec in probeds),
         )
         settings = load_settings()
         dialog = AddRecordingDialog(recording, settings, parent=self)

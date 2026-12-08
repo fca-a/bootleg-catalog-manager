@@ -1,10 +1,17 @@
 """Layout-based XLSX exporter.
 
-Consumes a :class:`ResolvedExportDocument` and produces an XLSX file.
+Consumes a :class:`ResolvedExportDocument` and produces an XLSX file
+with one row per recording and one column per archival field.
 
 Public API
 ----------
 - :func:`export_layout_xlsx` — the single entry point.
+
+The XLSX is a data table, not a visual replica of the PDF. Each
+recording contributes one row; screenshots are listed as file paths in
+a dedicated column (not embedded as images), because Excel cells and
+embedded pictures do not paginate, and the PDF is the format meant for
+visual presentation.
 """
 
 from __future__ import annotations
@@ -13,11 +20,6 @@ import os
 import tempfile
 from pathlib import Path
 
-from bootleg_catalog.core.layout_service import (
-    GridCell,
-    ScreenshotLayout,
-    compute_grid,
-)
 from bootleg_catalog.models.resolved_export import ResolvedExportDocument
 
 
@@ -29,7 +31,6 @@ class LayoutXLSXExportError(Exception):
 # Page setup (best effort)
 # ---------------------------------------------------------------------------
 
-# Excel paperSize codes (ECMA-376) for the supported page sizes.
 _EXCEL_PAPER_SIZE: dict[str, int] = {"A4": 9, "Letter": 1, "A3": 8}
 _MM_PER_INCH = 25.4
 
@@ -41,7 +42,7 @@ def _apply_page_setup(ws, page_config) -> None:
     orientation, paper size, and margins — the content itself is NOT
     paginated here.
     """
-    ws.page_setup.orientation = page_config.orientation  # portrait/landscape
+    ws.page_setup.orientation = page_config.orientation
     ws.page_setup.paperSize = _EXCEL_PAPER_SIZE.get(page_config.page_size, 9)
 
     from openpyxl.worksheet.page import PageMargins
@@ -85,95 +86,131 @@ def _validate_destination(path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Image helpers (duplicated from layout_pdf_exporter)
-# These are identical to the PDF exporter's helpers.  We duplicate them
-# to keep each exporter self-contained with no cross-module coupling.
+# Column definition
 # ---------------------------------------------------------------------------
 
-def _image_dimensions(path: Path) -> tuple[int, int]:
-    """Return (width, height) in pixels of an image file."""
-    from PIL import Image
+# (attribute name on ExportRecording, column header)
+_FIELDS: list[tuple[str, str]] = [
+    ("show", "Show"),
+    ("date", "Date"),
+    ("year", "Year"),
+    ("venue", "Venue"),
+    ("location", "Location"),
+    ("country", "Country"),
+    ("tour", "Tour"),
+    ("master", "Master"),
+    ("quality", "Quality"),
+    ("source", "Source"),
+    ("generation", "Generation"),
+    ("type", "Type"),
+    ("audio_source", "Audio Source"),
+    ("video_source", "Video Source"),
+    ("trade_status", "Trade Status"),
+    ("trade_status_date", "Trade Status Date"),
+    ("trade_rule", "Trade Rule"),
+    ("cast", "Cast"),
+    ("notes", "Notes"),
+    ("description", "Description"),
+]
 
-    with Image.open(path) as img:
-        return img.size
-
-
-def _fit_image(
-    img_w: int, img_h: int, max_w: float, max_h: float
-) -> tuple[float, float]:
-    """Scale image to fit within max_w × max_h, preserving aspect ratio."""
-    if img_w <= 0 or img_h <= 0:
-        return max_w, max_h
-    scale = min(max_w / img_w, max_h / img_h)
-    if scale >= 1.0:
-        return float(img_w), float(img_h)
-    return img_w * scale, img_h * scale
-
-
-def _compute_row_max_heights(
-    cells: list[GridCell],
-    cell_w: float,
-    max_h: float,
-) -> dict[int, float]:
-    """Compute the maximum scaled height per row across all cells."""
-    row_heights: dict[int, float] = {}
-    for cell in cells:
-        img_w, img_h = _image_dimensions(Path(cell.screenshot_path))
-        _, scaled_h = _fit_image(img_w, img_h, cell_w, max_h)
-        prev = row_heights.get(cell.row, 0.0)
-        if scaled_h > prev:
-            row_heights[cell.row] = scaled_h
-    return row_heights
+_SCREENSHOT_HEADER = "Screenshots (paths)"
 
 
 # ---------------------------------------------------------------------------
 # Style helpers
 # ---------------------------------------------------------------------------
 
-def _make_font(style=None, *, bold: bool = False, italic: bool = False,
-               size: int = 10, color: str | None = None):
-    """Create an openpyxl Font from an ElementStyle or explicit kwargs."""
+def _header_font():
     from openpyxl.styles import Font
-
-    if style is not None:
-        bold = style.bold
-        italic = style.italic
-        size = style.font_size if style.font_size is not None else 10
-        color = style.color
-
-    font_kwargs: dict = dict(bold=bold, italic=italic, size=size)
-    if color:
-        # Expect hex like "#FF0000" — openpyxl wants "FF0000"
-        hex_color = color.lstrip("#")
-        if len(hex_color) == 6:
-            font_kwargs["color"] = hex_color
-    return Font(**font_kwargs)
+    return Font(name="Segoe UI", size=10, bold=True, color="FFFFFF")
 
 
-_DEFAULT_FONT = _make_font(size=10)
-_SHOW_HEADER_FONT = _make_font(size=12, bold=True)
+def _header_fill():
+    from openpyxl.styles import PatternFill
+    return PatternFill(
+        start_color="1F4E78", end_color="1F4E78", fill_type="solid",
+    )
 
-# Light gray fill for show headers
-_SHOW_HEADER_FILL = None  # Lazy-init to avoid top-level import
+
+def _body_font():
+    from openpyxl.styles import Font
+    return Font(name="Segoe UI", size=10)
 
 
-def _get_show_header_fill():
-    global _SHOW_HEADER_FILL
-    if _SHOW_HEADER_FILL is None:
-        from openpyxl.styles import PatternFill
-        _SHOW_HEADER_FILL = PatternFill(
-            start_color="EEEEEE", end_color="EEEEEE", fill_type="solid",
+def _header_alignment():
+    from openpyxl.styles import Alignment
+    return Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+
+def _body_alignment():
+    from openpyxl.styles import Alignment
+    return Alignment(horizontal="left", vertical="top", wrap_text=True)
+
+
+def _thin_border():
+    from openpyxl.styles import Border, Side
+    side = Side(style="thin", color="D9D9D9")
+    return Border(left=side, right=side, top=side, bottom=side)
+
+
+def _thin_header_border():
+    from openpyxl.styles import Border, Side
+    side = Side(style="thin", color="B4C6E7")
+    return Border(left=side, right=side, top=side, bottom=side)
+
+
+# ---------------------------------------------------------------------------
+# Row construction
+# ---------------------------------------------------------------------------
+
+def _format_value(value) -> str:
+    """Convert an archival field value to a display string."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    return str(value)
+
+
+def _lines_to_text(resolved_rec) -> str:
+    """Join the recording's resolved body lines into a single string."""
+    parts = []
+    for line in resolved_rec.lines:
+        text = "".join(elem.text for elem in line.elements)
+        if text:
+            parts.append(text)
+    return "\n".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Column width heuristic
+# ---------------------------------------------------------------------------
+
+def _autosize_columns(ws, headers: list[str], rows: list[list[str]]) -> None:
+    """Set each column width based on the longest cell content.
+
+    Clamped between 12 and 50 characters so the sheet stays readable
+    regardless of field content.
+    """
+    from openpyxl.utils import get_column_letter
+
+    for col_idx, header in enumerate(headers, start=1):
+        width = max(len(header), 12)
+        for row in rows:
+            value = row[col_idx - 1]
+            longest_line = max(
+                (len(line) for line in value.splitlines()), default=0,
+            )
+            if longest_line > width:
+                width = longest_line
+        ws.column_dimensions[get_column_letter(col_idx)].width = min(
+            width + 2, 50,
         )
-    return _SHOW_HEADER_FILL
 
 
 # ---------------------------------------------------------------------------
 # Main export function
 # ---------------------------------------------------------------------------
-
-# Column merge range for document header
-_HEADER_MERGE_COLS = "A:F"
-
 
 def export_layout_xlsx(
     document: ResolvedExportDocument,
@@ -183,8 +220,11 @@ def export_layout_xlsx(
 ) -> Path:
     """Generate an XLSX from a fully-resolved export document.
 
-    All shows are placed on a single worksheet, grouped visually with
-    styled section headers.
+    The output is a single flat table: one header row, one row per
+    recording. Columns are the archival fields, a "Layout" column with
+    the resolved body text, and a "Screenshots" column listing file
+    paths. Shows with no recordings still get a row so the show name is
+    not lost.
 
     Parameters
     ----------
@@ -194,8 +234,9 @@ def export_layout_xlsx(
         Destination for the XLSX file.
     screenshot_paths_by_recording:
         Optional mapping of ``recording.source_path`` → list of
-        screenshot file paths.  When ``None``, no screenshots are
-        rendered and no filesystem access occurs.
+        screenshot file paths. When provided, each recording's
+        screenshots are listed (one path per line) in the final
+        column. Files are validated for existence but not embedded.
 
     Returns
     -------
@@ -206,14 +247,8 @@ def export_layout_xlsx(
     ------
     LayoutXLSXExportError
         If validation fails or generation errors.
-
-    Validation order
-    ----------------
-    1. Destination path check.
-    2. Screenshot file existence check (only if screenshots provided).
     """
     from openpyxl import Workbook
-    from openpyxl.drawing.image import Image as XlImage
     from openpyxl.utils import get_column_letter
 
     output = Path(output_path)
@@ -223,76 +258,82 @@ def export_layout_xlsx(
     if screenshot_paths_by_recording:
         _validate_screenshots(screenshot_paths_by_recording)
 
-    screenshot_config = document.layout.screenshot_config
+    # --- Build the rows ---
+    headers: list[str] = [header for _attr, header in _FIELDS]
+    headers.append("Layout")
+    headers.append(_SCREENSHOT_HEADER)
 
+    rows: list[list[str]] = []
+    for section in document.show_sections:
+        show_name = section.show_name or ""
+        if not section.recordings:
+            # Empty show: single row with the show name, other cells blank.
+            row = [""] * (len(_FIELDS) + 1)
+            row[0] = show_name
+            row.append("")
+            rows.append(row)
+            continue
+        for resolved_rec in section.recordings:
+            source_path = resolved_rec.recording.source_path
+            screenshots = (screenshot_paths_by_recording or {}).get(
+                source_path, [],
+            )
+            recording = resolved_rec.recording
+            row: list[str] = []
+            for attr, _header in _FIELDS:
+                if attr == "show":
+                    # Prefer the recording-level show, fall back to section name.
+                    row.append(
+                        _format_value(recording.show) or show_name
+                    )
+                else:
+                    row.append(
+                        _format_value(getattr(recording, attr, None))
+                    )
+            row.append(_lines_to_text(resolved_rec))
+            row.append("\n".join(screenshots))
+            rows.append(row)
+
+    # --- Build workbook ---
     wb = Workbook()
     ws = wb.active
     ws.title = "Catalog"
-
-    # Best-effort print setup from the layout's page config.
     _apply_page_setup(ws, document.layout.page_config)
 
-    # Set column A width for readability
-    ws.column_dimensions["A"].width = 40
+    # Header row
+    header_font = _header_font()
+    header_fill = _header_fill()
+    header_alignment = _header_alignment()
+    header_border = _thin_header_border()
+    for col_idx, header in enumerate(headers, start=1):
+        cell = ws.cell(row=1, column=col_idx, value=header)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = header_alignment
+        cell.border = header_border
 
-    row = 1
+    # Data rows
+    body_font = _body_font()
+    body_alignment = _body_alignment()
+    body_border = _thin_border()
+    for row_idx, row_values in enumerate(rows, start=2):
+        for col_idx, value in enumerate(row_values, start=1):
+            cell = ws.cell(row=row_idx, column=col_idx, value=value)
+            cell.font = body_font
+            cell.alignment = body_alignment
+            cell.border = body_border
 
-    # --- Document header ---
-    ws.merge_cells(f"A{row}:{_HEADER_MERGE_COLS.split(':')[1]}{row}")
-    cell = ws.cell(row=row, column=1, value="Bootleg Catalog Export")
-    cell.font = _make_font(size=14, bold=True)
-    row += 2  # blank row after header
+    # Column widths
+    _autosize_columns(ws, headers, rows)
 
-    # --- Show sections ---
-    for section_idx, section in enumerate(document.show_sections):
-        # Blank row between sections (not before the first)
-        if section_idx > 0:
-            row += 1
+    # Freeze header row + auto-filter
+    ws.freeze_panes = "A2"
+    if rows:
+        ws.auto_filter.ref = (
+            f"A1:{get_column_letter(len(headers))}{len(rows) + 1}"
+        )
 
-        # --- Show header lines ---
-        for line in section.header_lines:
-            text = "".join(elem.text for elem in line.elements)
-            cell = ws.cell(row=row, column=1, value=text)
-            cell.font = _SHOW_HEADER_FONT
-            cell.fill = _get_show_header_fill()
-            # Merge across a reasonable range so the header spans the sheet
-            ws.merge_cells(f"A{row}:{_HEADER_MERGE_COLS.split(':')[1]}{row}")
-            row += 1
-
-        row += 1  # blank row after header
-
-        # --- Recordings ---
-        for rec_idx, resolved_rec in enumerate(section.recordings):
-            if rec_idx > 0:
-                row += 1  # blank row between recordings
-
-            # Render body lines
-            for line in resolved_rec.lines:
-                text = "".join(elem.text for elem in line.elements)
-                cell = ws.cell(row=row, column=1, value=text)
-
-                # Apply dominant style (last element with a style)
-                last_style = None
-                for elem in line.elements:
-                    if elem.style is not None:
-                        last_style = elem.style
-                cell.font = _make_font(last_style) if last_style else _DEFAULT_FONT
-                row += 1
-
-            # --- Screenshots ---
-            if (
-                screenshot_paths_by_recording is not None
-                and screenshot_config.enabled
-            ):
-                src_path = resolved_rec.recording.source_path
-                screenshots = screenshot_paths_by_recording.get(src_path, [])
-                if screenshots:
-                    row = _embed_screenshots(
-                        ws, screenshots, row, screenshot_config,
-                    )
-                    row += 1  # blank row after screenshots
-
-    # --- Save via temp file ---
+    # --- Save via temp file (atomic) ---
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
         tmp_fd, tmp_path = tempfile.mkstemp(
@@ -316,56 +357,3 @@ def export_layout_xlsx(
         ) from exc
 
     return output.resolve()
-
-
-# ---------------------------------------------------------------------------
-# Screenshot embedding
-# ---------------------------------------------------------------------------
-
-def _embed_screenshots(
-    ws,
-    screenshot_paths: list[str],
-    start_row: int,
-    screenshot_config,
-) -> int:
-    """Embed screenshots into the worksheet and return the next free row."""
-    from openpyxl.drawing.image import Image as XlImage
-    from openpyxl.utils import get_column_letter
-
-    photos_per_row = (
-        3 if screenshot_config.layout == "grid" else len(screenshot_paths)
-    )
-    layout = ScreenshotLayout(photos_per_row=photos_per_row)
-    cells = compute_grid(screenshot_paths, layout)
-    if not cells:
-        return start_row
-
-    max_w = float(screenshot_config.max_width_px)
-    max_h = float(screenshot_config.max_height_px)
-
-    # Pre-compute scaled dimensions per row for row height
-    row_heights = _compute_row_max_heights(cells, max_w, max_h)
-
-    for cell in cells:
-        img_path = Path(cell.screenshot_path)
-        img_w, img_h = _image_dimensions(img_path)
-        scaled_w, scaled_h = _fit_image(img_w, img_h, max_w, max_h)
-
-        r = start_row + cell.row
-        c = cell.col + 1  # 1-based
-
-        img = XlImage(str(img_path))
-        img.width = int(scaled_w)
-        img.height = int(scaled_h)
-        cell_ref = f"{get_column_letter(c)}{r}"
-        ws.add_image(img, cell_ref)
-
-    # Set row heights for image rows
-    for row_idx, row_h_px in row_heights.items():
-        r = start_row + row_idx
-        # Convert px to points (1 px ≈ 0.75 pt at 96 dpi) + padding
-        ws.row_dimensions[r].height = int(row_h_px * 0.75 + 10)
-
-    # Return next free row
-    max_row = max(cell.row for cell in cells)
-    return start_row + max_row + 1

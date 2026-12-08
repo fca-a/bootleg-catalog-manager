@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable
 
+from bootleg_catalog.core.settings_service import load_settings
 from bootleg_catalog.models.export_recording import ExportRecording
 
 
@@ -138,6 +139,24 @@ def _fmt_bitrate(rec: ExportRecording) -> str | None:
     if rec.audio_bitrate >= 1_000:
         return f"{rec.audio_bitrate / 1_000:.0f} kbps"
     return f"{rec.audio_bitrate} bps"
+
+
+def _resolve_trade_status(rec: ExportRecording) -> str | None:
+    """Resolve Trade Status, appending an NFT expiry date when set.
+
+    Only ``NFT`` uses the date; ``NFTF`` (Not For Trade Forever) and
+    every other status render unchanged, and an ``NFT`` without a date
+    also keeps rendering as ``NFT``.
+    """
+    status = rec.trade_status
+    if (
+        status is not None
+        and status.strip().upper() == "NFT"
+        and rec.trade_status_date
+    ):
+        until_text = load_settings().nft_until_text.strip() or "until"
+        return f"Not For Trade {until_text} {rec.trade_status_date}"
+    return status
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +278,11 @@ ARCHIVAL_FIELDS: dict[str, ArchivalFieldSpec] = {
     ),
     "Trade Status": ArchivalFieldSpec(
         name="Trade Status", display_name="Trade Status",
-        resolver=lambda r: r.trade_status,
+        resolver=_resolve_trade_status,
+    ),
+    "Trade Status Date": ArchivalFieldSpec(
+        name="Trade Status Date", display_name="Trade Status Date",
+        resolver=lambda r: r.trade_status_date,
     ),
 }
 

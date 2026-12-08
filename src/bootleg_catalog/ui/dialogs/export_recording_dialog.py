@@ -176,6 +176,14 @@ class _ExportRecordingFormDialog(QDialog):
         self.trade_status_edit.addItems(list(settings.trade_status_suggestions))
         self._set_combo(self.trade_status_edit, rec.trade_status or "")
 
+        # Trade Status Date — only meaningful for "NFT" (Not For Trade).
+        # A plain text field matches the dialog's existing Date field.
+        self.trade_status_date_label = QLabel("Trade Status Date")
+        self.trade_status_date_edit = QLineEdit(
+            "" if rec.trade_status_date is None else rec.trade_status_date
+        )
+        self.trade_status_date_edit
+
         # Master — combo from MASTER_VALUES
         self.master_edit = QComboBox()
         self.master_edit.setEditable(True)
@@ -206,6 +214,9 @@ class _ExportRecordingFormDialog(QDialog):
         archival_layout.addRow("Generation", self.generation_edit)
         archival_layout.addRow("Quality", self.quality_edit)
         archival_layout.addRow("Trade Status", self.trade_status_edit)
+        archival_layout.addRow(
+            self.trade_status_date_label, self.trade_status_date_edit,
+        )
         archival_layout.addRow("Audio Source", self.audio_source_edit)
         archival_layout.addRow("Video Source", self.video_source_edit)
         archival_layout.addRow("Master", self.master_edit)
@@ -230,6 +241,10 @@ class _ExportRecordingFormDialog(QDialog):
         # Connections
         self._save_btn.clicked.connect(self._on_save)
         self._cancel_btn.clicked.connect(self.reject)
+        self.trade_status_edit.currentTextChanged.connect(
+            self._on_trade_status_changed
+        )
+        self._update_trade_status_date_visibility()
 
     # -- Public API ----------------------------------------------------------
 
@@ -265,6 +280,11 @@ class _ExportRecordingFormDialog(QDialog):
         else:
             year = None
 
+        trade_status = self.trade_status_edit.currentText().strip() or None
+        trade_status_date = (
+            self.trade_status_date_edit.text().strip() or None
+        ) if self._trade_status_is_nft() else None
+
         self._result_recording = replace(
             self._recording,
             title=self.title_edit.text().strip() or None,
@@ -280,7 +300,8 @@ class _ExportRecordingFormDialog(QDialog):
             type=self.type_edit.currentText().strip() or None,
             generation=self.generation_edit.text().strip() or None,
             quality=self.quality_edit.currentText().strip() or None,
-            trade_status=self.trade_status_edit.currentText().strip() or None,
+            trade_status=trade_status,
+            trade_status_date=trade_status_date,
             audio_source=self.audio_source_edit.text().strip() or None,
             video_source=self.video_source_edit.text().strip() or None,
             master=self.master_edit.currentText() or "Unknown",
@@ -298,6 +319,19 @@ class _ExportRecordingFormDialog(QDialog):
             combo.setCurrentIndex(index)
         else:
             combo.setEditText(text)
+
+    def _trade_status_is_nft(self) -> bool:
+        """True when the selected status is ``NFT`` (case-insensitive)."""
+        return self.trade_status_edit.currentText().strip().upper() == "NFT"
+
+    def _update_trade_status_date_visibility(self) -> None:
+        """Show the date only for ``NFT``; hide it for NFTF and all else."""
+        visible = self._trade_status_is_nft()
+        self.trade_status_date_label.setVisible(visible)
+        self.trade_status_date_edit.setVisible(visible)
+
+    def _on_trade_status_changed(self, _text: str) -> None:
+        self._update_trade_status_date_visibility()
 
     @staticmethod
     def _format_resolution(rec: ExportRecording) -> str:

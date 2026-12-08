@@ -153,17 +153,17 @@ class TestTechnicalFieldResolution:
 # ---------------------------------------------------------------------------
 
 class TestArchivalFields:
-    """All 16 archival fields must be registered correctly."""
+    """All 17 archival fields must be registered correctly."""
 
     EXPECTED = [
         "Title", "Year", "Date", "Venue", "Location", "Country",
         "Tour", "Show", "Cast", "Generation", "Audio Source",
         "Video Source", "Master", "Notes", "Description",
-        "Trade Status",
+        "Trade Status", "Trade Status Date",
     ]
 
     def test_count(self) -> None:
-        assert len(ARCHIVAL_FIELDS) == 16
+        assert len(ARCHIVAL_FIELDS) == 17
 
     def test_all_expected_present(self) -> None:
         for name in self.EXPECTED:
@@ -267,6 +267,15 @@ class TestArchivalFieldResolution:
 class TestTradeStatusField:
     """Trade Status — archival field resolving the recording's value (L15.9.5)."""
 
+    @pytest.fixture(autouse=True)
+    def _default_until_text(self, monkeypatch) -> None:
+        """Keep the resolver hermetic: default connector is "until"."""
+        from bootleg_catalog.core.settings_service import AppSettings
+
+        import bootleg_catalog.core.field_registry as registry
+
+        monkeypatch.setattr(registry, "load_settings", lambda: AppSettings())
+
     def test_registered_and_resolves(self) -> None:
         spec = get_field_spec("Trade Status")
         assert spec is not None
@@ -292,6 +301,75 @@ class TestTradeStatusField:
         resolved, err = FieldResolver().resolve_element(element, empty)
         assert err is None
         assert resolved.text == ""
+
+    def test_nft_with_date_is_formatted(self) -> None:
+        rec = ExportRecording(
+            source_path="/x.mkv", trade_status="NFT",
+            trade_status_date="2026-12-31",
+        )
+        assert ARCHIVAL_FIELDS["Trade Status"].resolver(rec) == (
+            "Not For Trade until 2026-12-31"
+        )
+
+    def test_nft_without_date_stays_nft(self) -> None:
+        rec = ExportRecording(source_path="/x.mkv", trade_status="NFT")
+        assert ARCHIVAL_FIELDS["Trade Status"].resolver(rec) == "NFT"
+
+    def test_nftf_with_date_stays_nftf(self) -> None:
+        rec = ExportRecording(
+            source_path="/x.mkv", trade_status="NFTF",
+            trade_status_date="2026-12-31",
+        )
+        assert ARCHIVAL_FIELDS["Trade Status"].resolver(rec) == "NFTF"
+
+    def test_trade_status_date_resolves_raw(self) -> None:
+        spec = get_field_spec("Trade Status Date")
+        assert spec is not None
+        assert spec.category == FieldCategory.ARCHIVAL
+        assert is_archival("Trade Status Date")
+
+        rec = ExportRecording(
+            source_path="/x.mkv", trade_status_date="2026-12-31",
+        )
+        assert ARCHIVAL_FIELDS["Trade Status Date"].resolver(rec) == (
+            "2026-12-31"
+        )
+
+    def test_nft_uses_custom_until_text(self, monkeypatch) -> None:
+        from bootleg_catalog.core.settings_service import AppSettings
+
+        import bootleg_catalog.core.field_registry as registry
+
+        monkeypatch.setattr(
+            registry, "load_settings",
+            lambda: AppSettings(nft_until_text="até"),
+        )
+        rec = ExportRecording(
+            source_path="/x.mkv", trade_status="NFT",
+            trade_status_date="2026-12-31",
+        )
+        assert ARCHIVAL_FIELDS["Trade Status"].resolver(rec) == (
+            "Not For Trade até 2026-12-31"
+        )
+
+    def test_empty_until_setting_falls_back_to_until(
+        self, monkeypatch,
+    ) -> None:
+        from bootleg_catalog.core.settings_service import AppSettings
+
+        import bootleg_catalog.core.field_registry as registry
+
+        monkeypatch.setattr(
+            registry, "load_settings",
+            lambda: AppSettings(nft_until_text=""),
+        )
+        rec = ExportRecording(
+            source_path="/x.mkv", trade_status="NFT",
+            trade_status_date="2026-12-31",
+        )
+        assert ARCHIVAL_FIELDS["Trade Status"].resolver(rec) == (
+            "Not For Trade until 2026-12-31"
+        )
 
 
 class TestCastField:
@@ -379,8 +457,8 @@ class TestUnifiedLookup:
     """get_field_spec and helpers work across all categories."""
 
     def test_total_field_count(self) -> None:
-        # 11 technical + 16 archival + 3 suggestion = 30
-        assert len(ALL_FIELDS) == 30
+        # 11 technical + 17 archival + 3 suggestion = 31
+        assert len(ALL_FIELDS) == 31
 
     def test_get_technical(self) -> None:
         spec = get_field_spec("Duration")
@@ -429,7 +507,7 @@ class TestUnifiedLookup:
 
     def test_all_field_names(self) -> None:
         names = all_field_names()
-        assert len(names) == 30
+        assert len(names) == 31
         assert "Duration" in names
         assert "Show" in names
         assert "Cast" in names

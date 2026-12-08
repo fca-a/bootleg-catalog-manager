@@ -137,6 +137,64 @@ class TestTradeStatusCombo:
         assert blank_dlg.result_recording is not None
         assert blank_dlg.result_recording.trade_status is None
 
+    def test_nft_shows_date_field(self, qt_app: BootlegCatalogApplication) -> None:
+        settings = _make_settings(trade_status_suggestions=["NFT", "NFTF"])
+        dlg = AddRecordingDialog(_make_recording(), settings)
+
+        dlg.trade_status_edit.setEditText("NFT")
+
+        assert not dlg.trade_status_date_edit.isHidden()
+        assert not dlg.trade_status_date_label.isHidden()
+
+    def test_nftf_hides_date_field(self, qt_app: BootlegCatalogApplication) -> None:
+        settings = _make_settings(trade_status_suggestions=["NFT", "NFTF"])
+        dlg = AddRecordingDialog(_make_recording(), settings)
+
+        dlg.trade_status_edit.setEditText("NFT")
+        dlg.trade_status_edit.setEditText("NFTF")
+
+        assert dlg.trade_status_date_edit.isHidden()
+        assert dlg.trade_status_date_label.isHidden()
+
+    def test_save_persists_nft_date(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        settings = _make_settings(trade_status_suggestions=["NFT", "NFTF"])
+        dlg = AddRecordingDialog(_make_recording(), settings)
+
+        dlg.trade_status_edit.setEditText("NFT")
+        dlg.trade_status_date_edit.setText("2026-12-31")
+        dlg._on_save()
+
+        assert dlg.result_recording is not None
+        assert dlg.result_recording.trade_status == "NFT"
+        assert dlg.result_recording.trade_status_date == "2026-12-31"
+
+    def test_save_drops_date_for_nftf(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        rec = _make_recording(
+            trade_status="NFTF", trade_status_date="2026-12-31",
+        )
+        dlg = EditExportRecordingDialog(rec, _make_settings())
+
+        dlg._on_save()
+
+        assert dlg.result_recording is not None
+        assert dlg.result_recording.trade_status == "NFTF"
+        assert dlg.result_recording.trade_status_date is None
+
+    def test_edit_prefills_nft_date(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        rec = _make_recording(
+            trade_status="NFT", trade_status_date="2026-12-31",
+        )
+        dlg = EditExportRecordingDialog(rec, _make_settings())
+
+        assert dlg.trade_status_date_edit.text() == "2026-12-31"
+        assert not dlg.trade_status_date_edit.isHidden()
+
 
 # ---------------------------------------------------------------------------
 # AddRecordingDialog — probe error

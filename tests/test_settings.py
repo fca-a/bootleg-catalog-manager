@@ -389,6 +389,26 @@ class TestSettingsPersistence:
         assert loaded.ffmpeg_path == ""
         assert loaded.ffprobe_path == ""
 
+    def test_nft_until_text_roundtrip(self, tmp_path: Path) -> None:
+        with patch("bootleg_catalog.core.settings_service.app_data_dir", return_value=tmp_path):
+            save_settings(AppSettings(nft_until_text="até"))
+            loaded = load_settings()
+        assert loaded.nft_until_text == "até"
+
+    def test_nft_until_text_defaults_and_fallbacks(self) -> None:
+        assert AppSettings().nft_until_text == "until"
+        assert AppSettings().to_dict()["nft_until_text"] == "until"
+        assert AppSettings.from_dict({}).nft_until_text == "until"
+        assert AppSettings.from_dict(
+            {"nft_until_text": ""},
+        ).nft_until_text == "until"
+        assert AppSettings.from_dict(
+            {"nft_until_text": "   "},
+        ).nft_until_text == "until"
+        assert AppSettings.from_dict(
+            {"nft_until_text": "até"},
+        ).nft_until_text == "até"
+
     def test_independent_paths(self, tmp_path: Path) -> None:
         with patch("bootleg_catalog.core.settings_service.app_data_dir", return_value=tmp_path):
             save_settings(AppSettings(ffmpeg_path="/a/ffmpeg"))
@@ -540,6 +560,29 @@ class TestSettingsDialog:
             dlg._on_save()
             mock_accept.assert_called_once()
         assert dlg.settings.theme == "white"
+
+    def test_nft_until_field_loads_and_saves(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings(nft_until_text="até"))
+        assert dlg._nft_until_edit.text() == "até"
+
+        dlg._nft_until_edit.setText("jusqu'à")
+        with patch.object(dlg, "accept") as mock_accept:
+            dlg._on_save()
+            mock_accept.assert_called_once()
+        assert dlg.settings.nft_until_text == "jusqu'à"
+
+    def test_nft_until_blank_falls_back_to_until(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings(nft_until_text="até"))
+        dlg._nft_until_edit.setText("   ")
+        with patch.object(dlg, "accept"):
+            dlg._on_save()
+        assert dlg.settings.nft_until_text == "until"
 
 
 # ---------------------------------------------------------------------------

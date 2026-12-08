@@ -127,6 +127,9 @@ class AppSettings:
     source_suggestions: list[str] = field(default_factory=lambda: list(DEFAULT_SOURCE_SUGGESTIONS))
     quality_suggestions: list[str] = field(default_factory=lambda: list(DEFAULT_QUALITY_SUGGESTIONS))
     trade_status_suggestions: list[str] = field(default_factory=lambda: list(DEFAULT_TRADE_STATUS_SUGGESTIONS))
+    # Connector word in "Not For Trade {nft_until_text} {date}" for NFT
+    # recordings with an expiry date.  Empty falls back to "until".
+    nft_until_text: str = "until"
 
     # Explicit __eq__ so mutable default_factory lists are compared by value.
     def __eq__(self, other: object) -> bool:
@@ -140,6 +143,7 @@ class AppSettings:
             and self.source_suggestions == other.source_suggestions
             and self.quality_suggestions == other.quality_suggestions
             and self.trade_status_suggestions == other.trade_status_suggestions
+            and self.nft_until_text == other.nft_until_text
         )
 
     def to_dict(self) -> dict:
@@ -147,6 +151,7 @@ class AppSettings:
             "ffmpeg_path": self.ffmpeg_path,
             "ffprobe_path": self.ffprobe_path,
             "theme": self.theme,
+            "nft_until_text": self.nft_until_text,
             "suggestion_lists": {
                 "type": list(self.type_suggestions),
                 "source": list(self.source_suggestions),
@@ -180,10 +185,18 @@ class AppSettings:
         if theme not in ("white", "modern", "dark"):
             theme = "modern"
 
+        # Missing/blank connector text falls back to "until"; a blank
+        # value must never produce "Not For Trade  2026-12-31".
+        raw_until = data.get("nft_until_text")
+        nft_until_text = raw_until.strip() if isinstance(raw_until, str) else ""
+        if not nft_until_text:
+            nft_until_text = "until"
+
         return cls(
             ffmpeg_path=data.get("ffmpeg_path", ""),
             ffprobe_path=data.get("ffprobe_path", ""),
             theme=theme,
+            nft_until_text=nft_until_text,
             type_suggestions=type_suggestions if type_suggestions is not None else list(DEFAULT_TYPE_SUGGESTIONS),
             source_suggestions=source_suggestions if source_suggestions is not None else list(DEFAULT_SOURCE_SUGGESTIONS),
             quality_suggestions=quality_suggestions if quality_suggestions is not None else list(DEFAULT_QUALITY_SUGGESTIONS),

@@ -40,6 +40,7 @@ class SettingsDialog(QDialog):
             type_suggestions=list(settings.type_suggestions),
             source_suggestions=list(settings.source_suggestions),
             quality_suggestions=list(settings.quality_suggestions),
+            nft_until_text=settings.nft_until_text,
         )
 
         layout = QVBoxLayout(self)
@@ -94,6 +95,12 @@ class SettingsDialog(QDialog):
         self._quality_list, self._quality_edit = self._build_suggestion_section(
             layout, "Quality suggestions:", self._settings.quality_suggestions,
         )
+
+        # --- NFT expiry wording ---
+        layout.addWidget(QLabel("NFT 'until' text:"))
+        self._nft_until_edit = QLineEdit(self._settings.nft_until_text)
+        self._nft_until_edit.setPlaceholderText("until")
+        layout.addWidget(self._nft_until_edit)
 
         # --- Buttons ---
         btn_row = QHBoxLayout()
@@ -162,6 +169,9 @@ class SettingsDialog(QDialog):
         self._settings.type_suggestions = self._read_suggestions(self._type_list)
         self._settings.source_suggestions = self._read_suggestions(self._source_list)
         self._settings.quality_suggestions = self._read_suggestions(self._quality_list)
+        self._settings.nft_until_text = (
+            self._nft_until_edit.text().strip() or "until"
+        )
         self.accept()
 
     # ------------------------------------------------------------------

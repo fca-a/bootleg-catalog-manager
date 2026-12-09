@@ -22,6 +22,7 @@ from bootleg_catalog.models.layout_model import (
     LayoutElement,
     LayoutLine,
     LayoutModel,
+    LogoSlot,
     PageConfig,
     TextSlot,
 )
@@ -215,6 +216,120 @@ class TestLayoutDOCXExport:
         doc = docx.Document(out)
         assert "Confidential Header" in _header_text(doc)
         assert "Page footer" in _footer_text(doc)
+
+    def test_header_text_center(self, tmp_path: Path) -> None:
+        """A centre-only header is a simple centred paragraph."""
+        doc_model = _make_document(
+            header=HeaderConfig(
+                enabled=True,
+                center=TextSlot(text="center text"),
+            ),
+        )
+        out = tmp_path / "header_center.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        header = doc.sections[0].header
+        assert header.paragraphs[0].text == "center text"
+        assert header.tables == []
+
+    def test_header_three_slots(self, tmp_path: Path) -> None:
+        """Left/centre/right text slots become a 1x3 header table."""
+        doc_model = _make_document(
+            header=HeaderConfig(
+                enabled=True,
+                left=TextSlot(text="Left"),
+                center=TextSlot(text="Center"),
+                right=TextSlot(text="Right"),
+            ),
+        )
+        out = tmp_path / "header_three.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        header = doc.sections[0].header
+        assert len(header.tables) == 1
+        table = header.tables[0]
+        assert len(table.rows) == 1
+        assert len(table.columns) == 3
+        assert [cell.text for cell in table.rows[0].cells] == [
+            "Left", "Center", "Right",
+        ]
+
+    def test_header_background(self, tmp_path: Path) -> None:
+        """A header background shades every table cell."""
+        doc_model = _make_document(
+            page_config=PageConfig(header_background_color="#aabbcc"),
+            header=HeaderConfig(
+                enabled=True,
+                center=TextSlot(text="Band"),
+            ),
+        )
+        out = tmp_path / "header_bg.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        header = doc.sections[0].header
+        assert len(header.tables) == 1
+        for cell in header.tables[0].rows[0].cells:
+            shd = cell._tc.tcPr.find(qn("w:shd"))
+            assert shd is not None
+            assert shd.get(qn("w:fill")).lower() == "aabbcc"
+
+    def test_header_logo(self, tmp_path: Path, monkeypatch) -> None:
+        """A logo slot embeds an inline image at the configured width."""
+        logo = _make_small_jpeg(tmp_path / "logo.jpg")
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
+        doc_model = _make_document(
+            header=HeaderConfig(
+                enabled=True,
+                center=LogoSlot(width_mm=15, logo_file="logo.jpg"),
+            ),
+        )
+        out = tmp_path / "header_logo.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        header = doc.sections[0].header
+        drawings = header._element.xpath(".//w:drawing")
+        assert len(drawings) == 1
+        extent = drawings[0].find(".//" + qn("wp:extent"))
+        assert extent is not None
+        expected_emu = (15 / 25.4) * 914400
+        assert int(extent.get("cx")) == pytest.approx(expected_emu, abs=20000)
+
+    def test_footer_text_center(self, tmp_path: Path) -> None:
+        """A centre-only footer is a simple centred paragraph."""
+        doc_model = _make_document(
+            footer=FooterConfig(
+                enabled=True,
+                center=TextSlot(text="footer text"),
+            ),
+        )
+        out = tmp_path / "footer_center.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        assert doc.sections[0].footer.paragraphs[0].text == "footer text"
+
+    def test_missing_logo_skipped(self, tmp_path: Path) -> None:
+        """A missing logo file is skipped without crashing."""
+        doc_model = _make_document(
+            header=HeaderConfig(
+                enabled=True,
+                center=LogoSlot(
+                    width_mm=15,
+                    logo_file="definitely-missing-logo-42.png",
+                ),
+            ),
+        )
+        out = tmp_path / "missing_logo.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        header = doc.sections[0].header
+        assert len(header._element.xpath(".//w:drawing")) == 0
 
     def test_bold_italic_color_preserved(self, tmp_path: Path) -> None:
         """Bold/italic/color element styles become run formatting."""

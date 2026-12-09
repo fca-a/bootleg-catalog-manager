@@ -28,12 +28,19 @@ import tempfile
 from pathlib import Path
 
 from docx import Document
+from docx.enum.table import WD_ALIGN_VERTICAL, WD_ROW_HEIGHT_RULE
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 from PIL import Image
 
-from bootleg_catalog.core.layout_pdf_exporter import _split_screenshot_segments
+from bootleg_catalog.core.layout_pdf_exporter import (
+    _split_screenshot_segments,
+    resolve_logo_slot,
+    resolve_text_slot,
+)
+from bootleg_catalog.models.layout_model import LogoSlot
 from bootleg_catalog.models.resolved_export import ResolvedExportDocument
 
 
@@ -84,20 +91,204 @@ def _load_font(value: str | None) -> str:
     return value
 
 
-def _slot_text(config) -> str:
-    """Join the left/center/right text slots of a header/footer config.
+def _reset_container(container):
+    """Drop every block in a header/footer and return a fresh paragraph."""
+    element = container._element
+    for child in list(element):
+        element.remove(child)
+    return container.add_paragraph()
 
-    Returns an empty string when the config is absent or disabled.
-    Logo slots (and missing text slots) are skipped in this phase.
+
+def _band_slots(band_config, recording) -> list[tuple | None]:
+    """Resolve left/center/right slots to ``(kind, payload, slot)`` rows.
+
+    Missing slots, empty text and unreadable logos become ``None`` so
+    the renderer never draws them.  Text slots are resolved against
+    *recording* when one is available (``{Field}`` markers).
     """
-    if config is None or not getattr(config, "enabled", False):
-        return ""
-    parts: list[str] = []
-    for slot in (config.left, config.center, config.right):
-        text = getattr(slot, "text", "")
-        if text:
-            parts.append(text)
-    return "   ".join(parts)
+    resolved: list[tuple | None] = []
+    for slot in (band_config.left, band_config.center, band_config.right):
+        if slot is None:
+            resolved.append(None)
+            continue
+        if isinstance(slot, LogoSlot):
+            path = resolve_logo_slot(slot)
+            resolved.append(("logo", path, slot) if path is not None else None)
+            continue
+        text = (
+            resolve_text_slot(slot, recording)
+            if recording is not None
+            else slot.text
+        )
+        resolved.append(("text", text, slot) if text else None)
+    return resolved
+
+
+def _style_band_run(
+    run,
+    slot,
+    *,
+    default_font_pt: float,
+    font_name: str,
+    plain_footer: bool,
+) -> float:
+    """Apply slot typography to *run* and return its line height in inches."""
+    run.font.name = font_name
+    size_pt = 9.0 if plain_footer else float(
+        getattr(slot, "font_size", default_font_pt) or default_font_pt
+    )
+    run.font.size = Pt(size_pt)
+    run.bold = False if plain_footer else bool(getattr(slot, "bold", False))
+    color = getattr(slot, "color", None)
+    if color and _HEX_RE.match(str(color)):
+        run.font.color.rgb = RGBColor.from_string(color.lstrip("#").upper())
+    return size_pt / 72.0 + 0.12
+
+
+def _render_band(
+    container,
+    band_config,
+    default_font_pt: float,
+    *,
+    is_header: bool,
+    page_config,
+    recording=None,
+    content_width_in: float = 6.5,
+    font_name: str = _DEFAULT_FONT,
+) -> None:
+    """Render one header/footer band into *container*.
+
+    A "simple" band (only centred text, no background, no logo) is a
+    single centred paragraph.  Anything else becomes a full-width 1x3
+    table with left/centre/right alignment, vertically centred cells,
+    optional shading on every cell, and a row height tall enough for the
+    tallest logo or text slot.
+    """
+    if band_config is None or not getattr(band_config, "enabled", False):
+        return
+    slots = _band_slots(band_config, recording)
+    if not any(slots):
+        return
+
+    background = (
+        page_config.header_background_color
+        if is_header
+        else page_config.footer_background_color
+    )
+    simple = (
+        background is None
+        and slots[0] is None
+        and slots[2] is None
+        and slots[1] is not None
+        and slots[1][0] == "text"
+    )
+    plain_footer = not is_header
+
+    if simple:
+        paragraph = _reset_container(container)
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        _zero_paragraph_spacing(paragraph)
+        _kind, text, slot = slots[1]
+        run = paragraph.add_run(text)
+        _style_band_run(
+            run, slot, default_font_pt=default_font_pt,
+            font_name=font_name, plain_footer=plain_footer,
+        )
+        return
+
+    # A table cannot be the first element of a Word header, and the
+    # header must end with a paragraph.  Both padding paragraphs are
+    # collapsed to a 1 pt exact line so they add no visible height.
+    lead = _reset_container(container)
+    _zero_paragraph_spacing(lead, line_spacing_pt=1)
+    lead.add_run("").font.size = Pt(1)
+    _set_paragraph_mark_size(lead, 1)
+
+    occupied = [i for i, entry in enumerate(slots) if entry is not None]
+    single_index = occupied[0] if len(occupied) == 1 else None
+    column_count = 1 if single_index is not None else 3
+
+    table = container.add_table(
+        rows=1, cols=column_count, width=Inches(max(content_width_in, 0.1)),
+    )
+    _set_table_no_borders(table)
+    _set_table_zero_cell_margins(table)
+    _set_table_zero_spacing(table)
+    table.autofit = False
+
+    tblPr = table._tbl.tblPr
+    tblW = tblPr.find(qn("w:tblW"))
+    if tblW is None:
+        tblW = OxmlElement("w:tblW")
+        _insert_tblpr_child(
+            tblPr,
+            tblW,
+            (
+                "w:jc", "w:tblCellSpacing", "w:tblInd", "w:tblBorders",
+                "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook",
+            ),
+        )
+    tblW.set(qn("w:type"), "pct")
+    tblW.set(qn("w:w"), "5000")
+
+    alignments = (
+        WD_ALIGN_PARAGRAPH.LEFT,
+        WD_ALIGN_PARAGRAPH.CENTER,
+        WD_ALIGN_PARAGRAPH.RIGHT,
+    )
+    if single_index is None:
+        # Several slots share the band: one equal third each.
+        column_width_in = max(content_width_in, 0.1) / 3.0
+        cells_to_fill = list(zip(table.rows[0].cells, slots, alignments))
+    else:
+        # One slot only: give it the whole band so long text never
+        # wraps inside a third-width cell.
+        column_width_in = max(content_width_in, 0.1)
+        cells_to_fill = [(
+            table.rows[0].cells[0], slots[single_index],
+            alignments[single_index],
+        )]
+    max_height_in = 0.2
+
+    for cell, entry, alignment in cells_to_fill:
+        cell.width = Inches(column_width_in)
+        cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+        paragraph = cell.paragraphs[0]
+        _zero_paragraph_spacing(paragraph)
+        paragraph.alignment = alignment
+        if background:
+            _set_cell_shading(cell, background)
+        if entry is None:
+            continue
+        kind, payload, slot = entry
+        if kind == "text":
+            run = paragraph.add_run(payload)
+            max_height_in = max(
+                max_height_in,
+                _style_band_run(
+                    run, slot, default_font_pt=default_font_pt,
+                    font_name=font_name, plain_footer=plain_footer,
+                ),
+            )
+            continue
+        try:
+            shape = paragraph.add_run().add_picture(
+                str(payload), width=Inches(slot.width_mm / _MM_PER_INCH),
+            )
+        except Exception:
+            continue  # unreadable/missing logo: never crash the export
+        max_height_in = max(max_height_in, shape.height.inches + 0.1)
+
+    for column in table.columns:
+        column.width = Inches(column_width_in)
+    row = table.rows[0]
+    row.height = Inches(max_height_in)
+    row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+
+    tail = container.add_paragraph()
+    _zero_paragraph_spacing(tail, line_spacing_pt=1)
+    tail.add_run("").font.size = Pt(1)
+    _set_paragraph_mark_size(tail, 1)
 
 
 def _line_text(line) -> str:
@@ -579,14 +770,60 @@ def export_layout_docx(
         (page_config.width_mm - left - right) / _MM_PER_INCH, 0.1,
     )
 
-    # --- Page header / footer text ---
-    header_text = _slot_text(getattr(layout, "header", None))
-    footer_text = _slot_text(getattr(layout, "footer", None))
-    for section in doc.sections:
-        if header_text:
-            section.header.paragraphs[0].text = header_text
-        if footer_text:
-            section.footer.paragraphs[0].text = footer_text
+    # --- Page header / footer bands ---
+    header_config = getattr(layout, "header", None)
+    footer_config = getattr(layout, "footer", None)
+    first_recording = None
+    for show_section in document.show_sections:
+        if show_section.recordings:
+            first_recording = show_section.recordings[0].recording
+            break
+
+    font_name = _load_font(page_config.body_font)
+    primary_section = doc.sections[0]
+    header_active = header_config is not None and header_config.enabled
+    footer_active = footer_config is not None and footer_config.enabled
+
+    # Only the first section is rendered: later sections stay linked to
+    # it, so every page shares the same band without duplicating parts.
+    if header_active:
+        if getattr(header_config, "scope", "all") == "first":
+            primary_section.different_first_page_header_footer = True
+            header_container = primary_section.first_page_header
+        else:
+            header_container = primary_section.header
+        _render_band(
+            header_container,
+            header_config,
+            _BODY_FONT_SIZE_PT,
+            is_header=True,
+            page_config=page_config,
+            recording=first_recording,
+            content_width_in=usable_width_in,
+            font_name=font_name,
+        )
+    if footer_active:
+        footer_targets = [primary_section.footer]
+        if primary_section.different_first_page_header_footer:
+            # Turning on "different first page" also blanks the first-page
+            # footer, so mirror the footer there to keep it on every page.
+            footer_targets.append(primary_section.first_page_footer)
+        for footer_container in footer_targets:
+            _render_band(
+                footer_container,
+                footer_config,
+                _BODY_FONT_SIZE_PT,
+                is_header=False,
+                page_config=page_config,
+                recording=first_recording,
+                content_width_in=usable_width_in,
+                font_name=font_name,
+            )
+
+    if header_active or footer_active:
+        for section in doc.sections:
+            section.header_distance = Inches(0.2)
+            section.footer_distance = Inches(0.2)
 
     # --- Show sections (continuous, no forced page breaks) ---
     for index, section in enumerate(document.show_sections):

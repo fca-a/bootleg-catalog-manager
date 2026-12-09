@@ -75,12 +75,12 @@ class RipMetadataDialog(QDialog):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Rip Details")
+        self.setWindowTitle(self.tr("Rip Details"))
 
         layout = QVBoxLayout(self)
         layout.addWidget(
             QLabel(
-                "Choose the format label and total duration for this rip.",
+                self.tr("Choose the format label and total duration for this rip."),
                 self,
             ),
         )
@@ -90,14 +90,14 @@ class RipMetadataDialog(QDialog):
         self._format_combo.setObjectName("formatCombo")
         self._format_combo.addItems(list(FORMAT_SUGGESTIONS))
         self._format_combo.setCurrentText(_DEFAULT_FORMAT)
-        form.addRow("Format", self._format_combo)
+        form.addRow(self.tr("Format"), self._format_combo)
 
         self._duration_edit = QLineEdit(self)
         self._duration_edit.setObjectName("durationEdit")
         self._duration_edit.setPlaceholderText(
-            "e.g. 1:30:00 (leave empty if unknown)",
+            self.tr("e.g. 1:30:00 (leave empty if unknown)"),
         )
-        form.addRow("Duration", self._duration_edit)
+        form.addRow(self.tr("Duration"), self._duration_edit)
         layout.addLayout(form)
 
         self._buttons = QDialogButtonBox(

@@ -403,7 +403,7 @@ class ExportPreviewWindow(QMainWindow):
         result = QMessageBox.question(
             self,
             self.tr("Unsaved Changes"),
-            "This session has unsaved changes. Save before continuing?",
+            self.tr("This session has unsaved changes. Save before continuing?"),
             QMessageBox.StandardButton.Save
             | QMessageBox.StandardButton.Discard
             | QMessageBox.StandardButton.Cancel,
@@ -418,8 +418,8 @@ class ExportPreviewWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 self.tr("Please Wait"),
-                "An operation is still running. "
-                "Wait for it to finish before closing.",
+                self.tr("An operation is still running. "
+                "Wait for it to finish before closing."),
             )
             event.ignore()
             return
@@ -480,9 +480,9 @@ class ExportPreviewWindow(QMainWindow):
         """Prompt for a destination and save the session there."""
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Save Session As",
+            self.tr("Save Session As"),
             self._suggested_session_filename(),
-            "Bootleg sessions (*.bootleg)",
+            self.tr("Bootleg sessions (*.bootleg)"),
         )
         if not path:
             return  # cancelled — _current_path unchanged
@@ -508,13 +508,13 @@ class ExportPreviewWindow(QMainWindow):
         embed_reply = QMessageBox.question(
             self,
             self.tr("Embed Screenshots"),
-            "Embed all screenshots in the session file?\n\n"
+            self.tr("Embed all screenshots in the session file?\n\n"
             "Embedding makes the .bootleg self-contained, but the file "
             "can grow significantly if the session has many "
             "screenshots.\n\n"
             "If you choose No, screenshots are referenced by their "
             "current paths. They will be lost if the original files "
-            "move or if the application cache is cleared.",
+            "move or if the application cache is cleared."),
             QMessageBox.StandardButton.Yes
             | QMessageBox.StandardButton.No
             | QMessageBox.StandardButton.Cancel,
@@ -543,7 +543,7 @@ class ExportPreviewWindow(QMainWindow):
         if not self._confirm_discard():
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open Session", "", "Bootleg sessions (*.bootleg)",
+            self, self.tr("Open Session"), "", self.tr("Bootleg sessions (*.bootleg)"),
         )
         if not path:
             return
@@ -581,9 +581,9 @@ class ExportPreviewWindow(QMainWindow):
         """
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Generate Debug Report",
+            self.tr("Generate Debug Report"),
             "bootleg-debug-report.json",
-            "JSON (*.json)",
+            self.tr("JSON (*.json)"),
         )
         if not path:
             return
@@ -603,7 +603,11 @@ class ExportPreviewWindow(QMainWindow):
             get_logger().warning("Debug report failed: %s", exc)
             QMessageBox.warning(self, self.tr("Debug Report Error"), str(exc))
             return
-        QMessageBox.information(self, self.tr("Debug Report"), f"Wrote to:\n{path}")
+        QMessageBox.information(
+            self,
+            self.tr("Debug Report"),
+            self.tr("Wrote to:\n%1").replace("%1", path),
+        )
 
     def _on_settings(self) -> None:
         """Open the Settings dialog; save on accept (no restart needed).
@@ -723,9 +727,11 @@ class ExportPreviewWindow(QMainWindow):
         if not recordings:
             return
         if len(recordings) == 1:
-            text = "Remove this recording?"
+            text = self.tr("Remove this recording?")
         else:
-            text = f"Remove {len(recordings)} recordings?"
+            text = self.tr("Remove %1 recordings?").replace(
+                "%1", str(len(recordings)),
+            )
         reply = QMessageBox.question(
             self,
             self.tr("Remove Recording"),
@@ -780,7 +786,7 @@ class ExportPreviewWindow(QMainWindow):
         """
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Select Media File",
+            self.tr("Select Media File"),
             "",
             VIDEO_FILE_FILTER,
         )
@@ -812,14 +818,14 @@ class ExportPreviewWindow(QMainWindow):
         if choice == "file":
             path, _ = QFileDialog.getOpenFileName(
                 self,
-                "Select Audio File",
+                self.tr("Select Audio File"),
                 "",
                 _AUDIO_FILE_FILTER,
             )
         elif choice == "folder":
             path = QFileDialog.getExistingDirectory(
                 self,
-                "Select Album Folder",
+                self.tr("Select Album Folder"),
                 "",
             )
         else:
@@ -887,7 +893,7 @@ class ExportPreviewWindow(QMainWindow):
                 QMessageBox.information(
                     self,
                     self.tr("Already in Session"),
-                    "This file is already in the session.",
+                    self.tr("This file is already in the session."),
                 )
         # If rejected, the recording is NOT added.
         self._refresh()
@@ -954,8 +960,8 @@ class ExportPreviewWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 self.tr("Probe Error"),
-                "One or both files could not be probed. "
-                "Add them individually to see the specific error.",
+                self.tr("One or both files could not be probed. "
+                "Add them individually to see the specific error."),
             )
             return
 
@@ -1014,7 +1020,7 @@ class ExportPreviewWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 self.tr("Already in Session"),
-                "This recording is already in the session.",
+                self.tr("This recording is already in the session."),
             )
             return
         self._refresh()
@@ -1049,7 +1055,7 @@ class ExportPreviewWindow(QMainWindow):
         """Pick a rip folder and scan it on a worker thread."""
         directory = QFileDialog.getExistingDirectory(
             self,
-            "Select Rip Folder",
+            self.tr("Select Rip Folder"),
             "",
         )
         if not directory:
@@ -1085,15 +1091,17 @@ class ExportPreviewWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 self.tr("Add from Folder"),
-                "No video files found in this rip.",
+                self.tr("No video files found in this rip."),
             )
             return
         total = format_file_size(result.total_size_bytes)
         reply = QMessageBox.question(
             self,
             self.tr("Add from Folder"),
-            f"Found {len(result.video_files)} video files "
-            f"(total: {total}). Add this rip to the session?",
+            self.tr("Found %1 video files (total: %2). "
+                    "Add this rip to the session?").replace(
+                "%1", str(len(result.video_files)),
+            ).replace("%2", total),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Yes,
         )
@@ -1172,7 +1180,7 @@ class ExportPreviewWindow(QMainWindow):
                 QMessageBox.information(
                     self,
                     self.tr("Already in Session"),
-                    "This rip is already in the session.",
+                    self.tr("This rip is already in the session."),
                 )
         self._refresh()
 
@@ -1298,7 +1306,9 @@ class ExportPreviewWindow(QMainWindow):
         reply = QMessageBox.question(
             self,
             self.tr("Remove Recording"),
-            f"Remove {filename} from the export session?",
+            self.tr("Remove %1 from the export session?").replace(
+                "%1", filename,
+            ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1344,9 +1354,9 @@ class ExportPreviewWindow(QMainWindow):
         """
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Export PDF",
+            self.tr("Export PDF"),
             "bootleg-export.pdf",
-            "PDF Files (*.pdf)",
+            self.tr("PDF Files (*.pdf)"),
         )
         if not path:
             return
@@ -1363,7 +1373,11 @@ class ExportPreviewWindow(QMainWindow):
             get_logger().warning("PDF export failed: %s", exc)
             QMessageBox.warning(self, self.tr("PDF Export Error"), str(exc))
             return
-        QMessageBox.information(self, self.tr("PDF Export"), f"Exported to:\n{path}")
+        QMessageBox.information(
+            self,
+            self.tr("PDF Export"),
+            self.tr("Exported to:\n%1").replace("%1", path),
+        )
 
     # -- Export XLSX flow --------------------------------------------------
 
@@ -1371,9 +1385,9 @@ class ExportPreviewWindow(QMainWindow):
         """Export the current session as XLSX."""
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Export XLSX",
+            self.tr("Export XLSX"),
             "bootleg-export.xlsx",
-            "XLSX Files (*.xlsx)",
+            self.tr("XLSX Files (*.xlsx)"),
         )
         if not path:
             return
@@ -1386,7 +1400,8 @@ class ExportPreviewWindow(QMainWindow):
                 document, path, screenshot_paths_by_recording=screenshots,
             )
             QMessageBox.information(
-                self, self.tr("Export Complete"), f"XLSX saved to:\n{path}",
+                self, self.tr("Export Complete"),
+                self.tr("XLSX saved to:\n%1").replace("%1", path),
             )
         except LayoutXLSXExportError as exc:
             QMessageBox.warning(self, self.tr("Export Error"), str(exc))

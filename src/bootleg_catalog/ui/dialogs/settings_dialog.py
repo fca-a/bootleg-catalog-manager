@@ -154,7 +154,7 @@ class SettingsDialog(QDialog):
     def _browse_ffmpeg(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, self.tr("Select FFmpeg Executable"), "",
-            "Executables (*.exe);;All files (*.*)",
+            self.tr("Executables (*.exe);;All files (*.*)"),
         )
         if path:
             self._ffmpeg_edit.setText(path)
@@ -162,7 +162,7 @@ class SettingsDialog(QDialog):
     def _browse_ffprobe(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, self.tr("Select FFprobe Executable"), "",
-            "Executables (*.exe);;All files (*.*)",
+            self.tr("Executables (*.exe);;All files (*.*)"),
         )
         if path:
             self._ffprobe_edit.setText(path)

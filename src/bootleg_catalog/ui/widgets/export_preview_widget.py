@@ -617,7 +617,7 @@ class PreviewWidget(QWidget):
 
         # --- Narrow-window hint ---
         self._hint_label = QLabel(
-            "Tip: maximize the window for a more accurate page preview.", self
+            self.tr("Tip: maximize the window for a more accurate page preview."), self
         )
         self._hint_label.setObjectName("widthHint")
         self._hint_label.setStyleSheet("color: #6B7280; font-size: 11px;")
@@ -960,7 +960,7 @@ class PreviewWidget(QWidget):
                 label.setFixedSize(pix.width(), pix.height())
             else:
                 label.setObjectName("screenshotPlaceholder")
-                label.setText("no screenshot")
+                label.setText(self.tr("no screenshot"))
                 label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 label.setWordWrap(True)
                 label.setStyleSheet(
@@ -1359,7 +1359,7 @@ class PreviewWidget(QWidget):
         spacer_top.setStyleSheet("background-color: transparent;")
         parent.layout().addWidget(spacer_top)  # type: ignore[union-attr]
 
-        msg = QLabel("No recordings yet. Click + Add Recording to start.")
+        msg = QLabel(self.tr("No recordings yet. Click + Add Recording to start."))
         msg.setObjectName("emptyState")
         msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
         msg.setWordWrap(True)

@@ -33,7 +33,7 @@ class SessionChooserDialog(QDialog):
 
     def __init__(self, recents: RecentSessions, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Open Session")
+        self.setWindowTitle(self.tr("Open Session"))
         self.setMinimumSize(480, 300)
         self._recents = recents
         self._selected_path: str | None = None
@@ -45,17 +45,17 @@ class SessionChooserDialog(QDialog):
         self._list.itemDoubleClicked.connect(self._on_double_clicked)
         layout.addWidget(self._list)
 
-        self._browse_btn = QPushButton("Browse for .bootleg\u2026")
+        self._browse_btn = QPushButton(self.tr("Browse for .bootleg\u2026"))
         self._browse_btn.clicked.connect(self._on_browse)
         layout.addWidget(self._browse_btn)
 
         button_row = QHBoxLayout()
         button_row.addStretch()
-        self._open_btn = QPushButton("Open")
+        self._open_btn = QPushButton(self.tr("Open"))
         self._open_btn.setEnabled(False)
         self._open_btn.clicked.connect(self._on_open)
         button_row.addWidget(self._open_btn)
-        self._cancel_btn = QPushButton("Cancel")
+        self._cancel_btn = QPushButton(self.tr("Cancel"))
         self._cancel_btn.clicked.connect(self.reject)
         button_row.addWidget(self._cancel_btn)
         layout.addLayout(button_row)
@@ -70,7 +70,7 @@ class SessionChooserDialog(QDialog):
     def _populate(self) -> None:
         entries = self._recents.list()
         if not entries:
-            hint = QListWidgetItem("No recent sessions.")
+            hint = QListWidgetItem(self.tr("No recent sessions."))
             hint.setFlags(Qt.ItemFlag.NoItemFlags)  # non-selectable hint row
             self._list.addItem(hint)
             return
@@ -107,7 +107,7 @@ class SessionChooserDialog(QDialog):
 
     def _on_browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open Session", "", "Bootleg sessions (*.bootleg)",
+            self, self.tr("Open Session"), "", self.tr("Bootleg sessions (*.bootleg)"),
         )
         if path:
             self._selected_path = path

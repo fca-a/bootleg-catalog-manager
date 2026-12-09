@@ -119,7 +119,7 @@ class HeaderFooterDialog(QDialog):
         library_mode: bool = False,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Header and Footer")
+        self.setWindowTitle(self.tr("Header and Footer"))
         self.setModal(True)
         self.setMinimumSize(640, 480)
 
@@ -209,26 +209,26 @@ class HeaderFooterDialog(QDialog):
         group.setObjectName(f"{prefix}Group")
         v = QVBoxLayout(group)
 
-        enabled = QCheckBox("Enabled", group)
+        enabled = QCheckBox(self.tr("Enabled"), group)
         enabled.setObjectName(f"{prefix}EnabledCheck")
         v.addWidget(enabled)
 
         scope: QComboBox | None = None
         if with_scope:
             scope_row = QHBoxLayout()
-            scope_row.addWidget(QLabel("Scope:", group))
+            scope_row.addWidget(QLabel(self.tr("Scope:"), group))
             scope = QComboBox(group)
             scope.setObjectName(f"{prefix}ScopeCombo")
-            scope.addItem("All pages", "all")
-            scope.addItem("First page only", "first")
+            scope.addItem(self.tr("All pages"), "all")
+            scope.addItem(self.tr("First page only"), "first")
             scope_row.addWidget(scope)
             scope_row.addStretch()
             v.addLayout(scope_row)
 
         grid = QGridLayout()
-        grid.addWidget(QLabel("Type", group), 0, 1)
-        grid.addWidget(QLabel("Text", group), 0, 2)
-        grid.addWidget(QLabel("Size", group), 0, 3)
+        grid.addWidget(QLabel(self.tr("Type"), group), 0, 1)
+        grid.addWidget(QLabel(self.tr("Text"), group), 0, 2)
+        grid.addWidget(QLabel(self.tr("Size"), group), 0, 3)
 
         kinds: dict[str, QComboBox] = {}
         kind_models: dict[str, QStandardItemModel] = {}
@@ -250,9 +250,9 @@ class HeaderFooterDialog(QDialog):
             # read the item flags through kind_models.
             kind_model = QStandardItemModel(kind)
             kind.setModel(kind_model)
-            kind.addItem("None", _KIND_NONE)
-            kind.addItem("Text", _KIND_TEXT)
-            kind.addItem("Logo", _KIND_LOGO)
+            kind.addItem(self.tr("None"), _KIND_NONE)
+            kind.addItem(self.tr("Text"), _KIND_TEXT)
+            kind.addItem(self.tr("Logo"), _KIND_LOGO)
             kind_models[side] = kind_model
             grid.addWidget(kind, row, 1)
 
@@ -267,7 +267,7 @@ class HeaderFooterDialog(QDialog):
             size.setValue(10)
             grid.addWidget(size, row, 3)
 
-            bold = QCheckBox("Bold", group)
+            bold = QCheckBox(self.tr("Bold"), group)
             bold.setObjectName(f"{prefix}{cap}Bold")
             grid.addWidget(bold, row, 4)
 
@@ -279,13 +279,13 @@ class HeaderFooterDialog(QDialog):
             color_button.setObjectName(f"{prefix}{cap}ColorButton")
             color_button.setFixedSize(28, 22)
             color_button.setToolTip(
-                "Text colour: left-click to pick, right-click to reset"
+                self.tr("Text colour: left-click to pick, right-click to reset")
             )
             grid.addWidget(color_button, row, 5)
 
             # Logo widgets share the text cells of the row; visibility
             # swaps the two sets (hidden grid widgets take no space).
-            logo_btn = QPushButton("Choose Image\u2026", group)
+            logo_btn = QPushButton(self.tr("Choose Image\u2026"), group)
             logo_btn.setObjectName(f"{prefix}{cap}LogoButton")
             grid.addWidget(logo_btn, row, 2)
 
@@ -465,7 +465,7 @@ class HeaderFooterDialog(QDialog):
             self._update_color_swatch(side, key, None)
             return
         current = QColor(self._slot_colors.get(f"{prefix}.{key}") or _COLOR_DEFAULT)
-        chosen = QColorDialog.getColor(current, self, "Text Colour")
+        chosen = QColorDialog.getColor(current, self, self.tr("Text Colour"))
         if not chosen.isValid():
             return                          # colour dialog cancelled
         name = chosen.name().upper()
@@ -486,7 +486,7 @@ class HeaderFooterDialog(QDialog):
     def _on_choose_logo(self, prefix: str, key: str) -> None:
         """Ask for an image and remember it as this slot's pending logo."""
         chosen, _ = QFileDialog.getOpenFileName(
-            self, "Choose Logo Image", "", _LOGO_FILTER
+            self, self.tr("Choose Logo Image"), "", _LOGO_FILTER
         )
         if not chosen:
             return                          # file dialog cancelled

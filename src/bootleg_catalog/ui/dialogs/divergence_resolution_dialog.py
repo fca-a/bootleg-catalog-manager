@@ -50,7 +50,7 @@ class DivergenceResolutionDialog(QDialog):
         if unknown:
             raise ValueError(f"Unknown divergent field(s): {sorted(unknown)}")
 
-        self.setWindowTitle("Resolve Differences")
+        self.setWindowTitle(self.tr("Resolve Differences"))
         self.setMinimumSize(520, 300)
         self._cancelled = False
         self._part_a = part_a
@@ -59,8 +59,8 @@ class DivergenceResolutionDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(
             QLabel(
-                "The two parts report different values. "
-                "Choose which part to use.",
+                self.tr("The two parts report different values. "
+                "Choose which part to use."),
                 self,
             )
         )

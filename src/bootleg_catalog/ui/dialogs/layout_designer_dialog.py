@@ -162,7 +162,7 @@ class LayoutDesignerDialog(QDialog):
         library_mode: bool = False,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Layout Designer")
+        self.setWindowTitle(self.tr("Layout Designer"))
         self.setMinimumSize(1100, 700)
         self.setModal(True)
 
@@ -183,14 +183,14 @@ class LayoutDesignerDialog(QDialog):
 
         # --- Layout name + page setup ---
         name_row = QHBoxLayout()
-        name_row.addWidget(QLabel("Layout Name:"))
+        name_row.addWidget(QLabel(self.tr("Layout Name:")))
         self._name_edit = QLineEdit(layout.name)
         name_row.addWidget(self._name_edit, 1)
-        self._page_setup_btn = QPushButton("Page Setup\u2026")
+        self._page_setup_btn = QPushButton(self.tr("Page Setup\u2026"))
         self._page_setup_btn.setObjectName("pageSetupButton")
         self._page_setup_btn.clicked.connect(self._on_page_setup)
         name_row.addWidget(self._page_setup_btn)
-        self._header_footer_btn = QPushButton("Header && Footer\u2026")
+        self._header_footer_btn = QPushButton(self.tr("Header && Footer\u2026"))
         self._header_footer_btn.setObjectName("headerFooterButton")
         self._header_footer_btn.clicked.connect(self._on_edit_header_footer)
         name_row.addWidget(self._header_footer_btn)
@@ -217,10 +217,10 @@ class LayoutDesignerDialog(QDialog):
         # --- Buttons ---
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
-        self._save_btn = QPushButton("Save")
+        self._save_btn = QPushButton(self.tr("Save"))
         self._save_btn.setDefault(True)
         self._save_btn.clicked.connect(self._on_save)
-        self._cancel_btn = QPushButton("Cancel")
+        self._cancel_btn = QPushButton(self.tr("Cancel"))
         self._cancel_btn.clicked.connect(self.reject)
         btn_layout.addWidget(self._save_btn)
         btn_layout.addWidget(self._cancel_btn)
@@ -292,10 +292,10 @@ class LayoutDesignerDialog(QDialog):
         # it cannot come from the registry.  Appended unconditionally
         # after the two field groups; the entry inserts a starting
         # point the user edits in place (no spinbox).
-        tokens_group = QGroupBox("Layout tokens")
+        tokens_group = QGroupBox(self.tr("Layout tokens"))
         tokens_layout = QVBoxLayout(tokens_group)
         self._token_list = QListWidget()
-        self._token_list.addItem("Screenshot count")
+        self._token_list.addItem(self.tr("Screenshot count"))
         self._token_list.itemDoubleClicked.connect(
             lambda item: self._insert_text("[Screenshot:3]")
         )
@@ -366,7 +366,7 @@ class LayoutDesignerDialog(QDialog):
         )
         self._video_body_edit.setTabChangesFocus(True)
         self._video_body_edit.installEventFilter(self)
-        self._body_tabs.addTab(self._video_body_edit, "Video Body")
+        self._body_tabs.addTab(self._video_body_edit, self.tr("Video Body"))
 
         self._audio_body_edit = LayoutEditorView(self._body_tabs)
         self._audio_body_edit.setPlainText(
@@ -374,7 +374,7 @@ class LayoutDesignerDialog(QDialog):
         )
         self._audio_body_edit.setTabChangesFocus(True)
         self._audio_body_edit.installEventFilter(self)
-        self._body_tabs.addTab(self._audio_body_edit, "Audio Body")
+        self._body_tabs.addTab(self._audio_body_edit, self.tr("Audio Body"))
 
         page_layout.addWidget(self._body_tabs, 1)
 
@@ -437,7 +437,7 @@ class LayoutDesignerDialog(QDialog):
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        layout.addWidget(QLabel("Preview:"))
+        layout.addWidget(QLabel(self.tr("Preview:")))
 
         # The preview scrolls internally — no outer QScrollArea.
         # auto_zoom_fallback: the narrow column would render Fit Width
@@ -519,7 +519,7 @@ class LayoutDesignerDialog(QDialog):
         row.addSpacing(10)
 
         self._highlight_default = self._DEFAULT_HIGHLIGHT_COLOUR
-        self._highlight_btn = QPushButton("Highlight", bar)
+        self._highlight_btn = QPushButton(self.tr("Highlight"), bar)
         self._highlight_btn.setObjectName("highlightButton")
         self._highlight_btn.clicked.connect(self._on_highlight_clicked)
         row.addWidget(self._highlight_btn)
@@ -529,7 +529,7 @@ class LayoutDesignerDialog(QDialog):
         row.addWidget(self._highlight_swatch)
 
         self._colour_last = "#000000"
-        self._colour_btn = QPushButton("Text colour", bar)
+        self._colour_btn = QPushButton(self.tr("Text colour"), bar)
         self._colour_btn.setObjectName("textColourButton")
         self._colour_btn.clicked.connect(self._on_colour_clicked)
         row.addWidget(self._colour_btn)
@@ -538,7 +538,7 @@ class LayoutDesignerDialog(QDialog):
         self._set_swatch_color(self._colour_swatch, self._colour_last)
         row.addWidget(self._colour_swatch)
 
-        self._clear_btn = QPushButton("Clear", bar)
+        self._clear_btn = QPushButton(self.tr("Clear"), bar)
         self._clear_btn.setObjectName("clearFormatButton")
         self._clear_btn.clicked.connect(self._clear_selection_formatting)
         row.addWidget(self._clear_btn)
@@ -698,7 +698,7 @@ class LayoutDesignerDialog(QDialog):
     def _on_colour_clicked(self) -> None:
         """Pick a colour and wrap the selection in ``[color=…]``."""
         colour = QColorDialog.getColor(
-            QColor(self._colour_last), self, "Text colour"
+            QColor(self._colour_last), self, self.tr("Text colour")
         )
         if not colour.isValid():
             return
@@ -709,7 +709,7 @@ class LayoutDesignerDialog(QDialog):
     def _pick_highlight_colour(self, _pos) -> None:
         """Right-click on Highlight: change the default highlight colour."""
         colour = QColorDialog.getColor(
-            QColor(self._highlight_default), self, "Highlight colour"
+            QColor(self._highlight_default), self, self.tr("Highlight colour")
         )
         if not colour.isValid():
             return
@@ -719,7 +719,7 @@ class LayoutDesignerDialog(QDialog):
     def _pick_last_colour(self, _pos) -> None:
         """Right-click on Text colour: change the last-used colour."""
         colour = QColorDialog.getColor(
-            QColor(self._colour_last), self, "Text colour"
+            QColor(self._colour_last), self, self.tr("Text colour")
         )
         if not colour.isValid():
             return
@@ -874,7 +874,7 @@ class LayoutDesignerDialog(QDialog):
         """Validate and accept."""
         name = self._name_edit.text().strip()
         if not name:
-            QMessageBox.warning(self, "Layout Designer", "Layout name cannot be empty.")
+            QMessageBox.warning(self, self.tr("Layout Designer"), self.tr("Layout name cannot be empty."))
             return
 
         show_header = parse_layout_lines(self._show_header_edit.toPlainText())
@@ -956,7 +956,7 @@ class PageSetupDialog(QDialog):
         screenshot_config: ScreenshotConfig | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Page Setup")
+        self.setWindowTitle(self.tr("Page Setup"))
         self.setModal(True)
         self._initial = page_config
         self._initial_screenshots = (
@@ -969,7 +969,7 @@ class PageSetupDialog(QDialog):
 
         # --- Page size ---
         size_row = QHBoxLayout()
-        size_row.addWidget(QLabel("Page Size:"))
+        size_row.addWidget(QLabel(self.tr("Page Size:")))
         self._size_combo = QComboBox(self)
         self._size_combo.setObjectName("pageSizeCombo")
         self._size_combo.addItems(["A4", "Letter", "A3"])
@@ -979,7 +979,7 @@ class PageSetupDialog(QDialog):
 
         # --- Orientation ---
         orient_row = QHBoxLayout()
-        orient_row.addWidget(QLabel("Orientation:"))
+        orient_row.addWidget(QLabel(self.tr("Orientation:")))
         self._orientation_combo = QComboBox(self)
         self._orientation_combo.setObjectName("orientationCombo")
         self._orientation_combo.addItems(["Portrait", "Landscape"])
@@ -988,7 +988,7 @@ class PageSetupDialog(QDialog):
         layout.addLayout(orient_row)
 
         # --- Margins (mm) ---
-        margins_box = QGroupBox("Margins (mm)")
+        margins_box = QGroupBox(self.tr("Margins (mm)"))
         margins_layout = QGridLayout(margins_box)
         effective = page_config.effective_margins_mm()
         self._margin_spins: dict[str, QDoubleSpinBox] = {}
@@ -1006,7 +1006,7 @@ class PageSetupDialog(QDialog):
             margins_layout.addWidget(spin, row, 1)
         layout.addWidget(margins_box)
 
-        reset_btn = QPushButton("Reset margins to uniform")
+        reset_btn = QPushButton(self.tr("Reset margins to uniform"))
         reset_btn.setObjectName("resetMarginsButton")
         reset_btn.clicked.connect(self._on_reset_margins)
         layout.addWidget(reset_btn)
@@ -1023,10 +1023,10 @@ class PageSetupDialog(QDialog):
         self._installed_fonts = {
             name.lower() for name in QFontDatabase.families()
         }
-        fonts_box = QGroupBox("Fonts")
+        fonts_box = QGroupBox(self.tr("Fonts"))
         fonts_layout = QGridLayout(fonts_box)
 
-        fonts_layout.addWidget(QLabel("Body font:"), 0, 0)
+        fonts_layout.addWidget(QLabel(self.tr("Body font:")), 0, 0)
         self._body_font_combo = QFontComboBox(self)
         self._body_font_combo.setObjectName("bodyFontCombo")
         self._body_font_combo.setCurrentFont(QFont(page_config.body_font))
@@ -1037,7 +1037,7 @@ class PageSetupDialog(QDialog):
         self._body_font_warning.setStyleSheet("color: #B45309; font-size: 10px;")
         fonts_layout.addWidget(self._body_font_warning, 1, 0, 1, 2)
 
-        fonts_layout.addWidget(QLabel("Header font:"), 2, 0)
+        fonts_layout.addWidget(QLabel(self.tr("Header font:")), 2, 0)
         self._header_font_combo = QFontComboBox(self)
         self._header_font_combo.setObjectName("headerFontCombo")
         self._header_font_combo.setCurrentFont(QFont(page_config.header_font))
@@ -1073,11 +1073,11 @@ class PageSetupDialog(QDialog):
         # --- Screenshots ---
         # Sizing for inline [Screenshot:N] blocks, shared by the preview
         # and the PDF exporter.
-        shots_box = QGroupBox("Screenshots")
+        shots_box = QGroupBox(self.tr("Screenshots"))
         shots_layout = QGridLayout(shots_box)
         shots = self._initial_screenshots
 
-        shots_layout.addWidget(QLabel("Max width (px):"), 0, 0)
+        shots_layout.addWidget(QLabel(self.tr("Max width (px):")), 0, 0)
         self._shot_width_spin = QSpinBox(self)
         self._shot_width_spin.setObjectName("shotMaxWidthSpin")
         self._shot_width_spin.setRange(50, 1000)
@@ -1085,7 +1085,7 @@ class PageSetupDialog(QDialog):
         self._shot_width_spin.setValue(shots.max_width_px)
         shots_layout.addWidget(self._shot_width_spin, 0, 1)
 
-        shots_layout.addWidget(QLabel("Max height (px):"), 1, 0)
+        shots_layout.addWidget(QLabel(self.tr("Max height (px):")), 1, 0)
         self._shot_height_spin = QSpinBox(self)
         self._shot_height_spin.setObjectName("shotMaxHeightSpin")
         self._shot_height_spin.setRange(50, 1000)
@@ -1093,7 +1093,7 @@ class PageSetupDialog(QDialog):
         self._shot_height_spin.setValue(shots.max_height_px)
         shots_layout.addWidget(self._shot_height_spin, 1, 1)
 
-        shots_layout.addWidget(QLabel("Layout:"), 2, 0)
+        shots_layout.addWidget(QLabel(self.tr("Layout:")), 2, 0)
         self._shot_layout_combo = QComboBox(self)
         self._shot_layout_combo.setObjectName("shotLayoutCombo")
         self._shot_layout_combo.addItems(["row", "grid"])
@@ -1103,7 +1103,7 @@ class PageSetupDialog(QDialog):
         )
         shots_layout.addWidget(self._shot_layout_combo, 2, 1)
 
-        self._shot_per_row_label = QLabel("Photos per row:")
+        self._shot_per_row_label = QLabel(self.tr("Photos per row:"))
         shots_layout.addWidget(self._shot_per_row_label, 3, 0)
         self._shot_per_row_spin = QSpinBox(self)
         self._shot_per_row_spin.setObjectName("shotPhotosPerRowSpin")
@@ -1112,7 +1112,7 @@ class PageSetupDialog(QDialog):
         shots_layout.addWidget(self._shot_per_row_spin, 3, 1)
 
         # Visual knobs (L15.9.3): gap, border, corner radius, alignment.
-        shots_layout.addWidget(QLabel("Spacing (px):"), 4, 0)
+        shots_layout.addWidget(QLabel(self.tr("Spacing (px):")), 4, 0)
         self._shot_spacing_spin = QSpinBox(self)
         self._shot_spacing_spin.setObjectName("shotSpacingSpin")
         self._shot_spacing_spin.setRange(0, 40)
@@ -1120,7 +1120,7 @@ class PageSetupDialog(QDialog):
         self._shot_spacing_spin.setValue(shots.spacing_px)
         shots_layout.addWidget(self._shot_spacing_spin, 4, 1)
 
-        shots_layout.addWidget(QLabel("Border width (px):"), 5, 0)
+        shots_layout.addWidget(QLabel(self.tr("Border width (px):")), 5, 0)
         self._shot_border_width_spin = QSpinBox(self)
         self._shot_border_width_spin.setObjectName("shotBorderWidthSpin")
         self._shot_border_width_spin.setRange(0, 10)
@@ -1129,7 +1129,7 @@ class PageSetupDialog(QDialog):
         shots_layout.addWidget(self._shot_border_width_spin, 5, 1)
 
         self._shot_border_color = shots.border_color
-        shots_layout.addWidget(QLabel("Border colour:"), 6, 0)
+        shots_layout.addWidget(QLabel(self.tr("Border colour:")), 6, 0)
         self._shot_border_colour_button = QPushButton(self)
         self._shot_border_colour_button.setObjectName("shotBorderColourButton")
         self._update_shot_border_swatch()
@@ -1138,7 +1138,7 @@ class PageSetupDialog(QDialog):
         )
         shots_layout.addWidget(self._shot_border_colour_button, 6, 1)
 
-        shots_layout.addWidget(QLabel("Corner radius (px):"), 7, 0)
+        shots_layout.addWidget(QLabel(self.tr("Corner radius (px):")), 7, 0)
         self._shot_corner_radius_spin = QSpinBox(self)
         self._shot_corner_radius_spin.setObjectName("shotCornerRadiusSpin")
         self._shot_corner_radius_spin.setRange(0, 40)
@@ -1146,7 +1146,7 @@ class PageSetupDialog(QDialog):
         self._shot_corner_radius_spin.setValue(shots.corner_radius_px)
         shots_layout.addWidget(self._shot_corner_radius_spin, 7, 1)
 
-        shots_layout.addWidget(QLabel("Alignment:"), 8, 0)
+        shots_layout.addWidget(QLabel(self.tr("Alignment:")), 8, 0)
         self._shot_align_combo = QComboBox(self)
         self._shot_align_combo.setObjectName("shotAlignCombo")
         self._shot_align_combo.addItems(["Left", "Center", "Right"])
@@ -1164,7 +1164,7 @@ class PageSetupDialog(QDialog):
         # a colour; right-click clears back to None.  The screenshot
         # colour belongs to the ScreenshotConfig, the other five to the
         # PageConfig — see _on_accept.
-        bg_box = QGroupBox("Backgrounds")
+        bg_box = QGroupBox(self.tr("Backgrounds"))
         bg_box.setObjectName("backgroundsGroupBox")
         bg_layout = QGridLayout(bg_box)
         self._bg_colors: dict[str, str | None] = {
@@ -1204,10 +1204,10 @@ class PageSetupDialog(QDialog):
         # --- Buttons ---
         btn_row = QHBoxLayout()
         btn_row.addStretch()
-        ok_btn = QPushButton("OK")
+        ok_btn = QPushButton(self.tr("OK"))
         ok_btn.setDefault(True)
         ok_btn.clicked.connect(self._on_accept)
-        cancel_btn = QPushButton("Cancel")
+        cancel_btn = QPushButton(self.tr("Cancel"))
         cancel_btn.clicked.connect(self.reject)
         btn_row.addWidget(ok_btn)
         btn_row.addWidget(cancel_btn)
@@ -1239,7 +1239,7 @@ class PageSetupDialog(QDialog):
     def _on_shot_border_colour_clicked(self) -> None:
         """Pick the screenshot border colour with the colour dialog."""
         colour = QColorDialog.getColor(
-            QColor(self._shot_border_color), self, "Border colour"
+            QColor(self._shot_border_color), self, self.tr("Border colour")
         )
         if not colour.isValid():
             return
@@ -1267,7 +1267,7 @@ class PageSetupDialog(QDialog):
         """Pick one background colour with the colour dialog."""
         current = self._bg_colors[key] or "#FFFFFF"
         colour = QColorDialog.getColor(
-            QColor(current), self, "Background colour"
+            QColor(current), self, self.tr("Background colour")
         )
         if not colour.isValid():
             return

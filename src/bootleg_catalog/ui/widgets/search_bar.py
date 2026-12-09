@@ -29,41 +29,41 @@ class SearchBar(QWidget):
 
         # Search field
         self._search_edit = QLineEdit()
-        self._search_edit.setPlaceholderText("Search recordings...")
+        self._search_edit.setPlaceholderText(self.tr("Search recordings..."))
         self._search_edit.setClearButtonEnabled(True)
         self._search_edit.setMinimumWidth(180)
         layout.addWidget(self._search_edit, stretch=2)
 
         # Year filter
-        layout.addWidget(QLabel("Year:"))
+        layout.addWidget(QLabel(self.tr("Year:")))
         self._year_edit = QLineEdit()
-        self._year_edit.setPlaceholderText("Any")
+        self._year_edit.setPlaceholderText(self.tr("Any"))
         self._year_edit.setMaximumWidth(60)
         layout.addWidget(self._year_edit)
 
         # Source filter
-        layout.addWidget(QLabel("Source:"))
+        layout.addWidget(QLabel(self.tr("Source:")))
         self._source_combo = QComboBox()
         self._source_combo.addItem("")
         self._source_combo.setMinimumWidth(100)
         layout.addWidget(self._source_combo)
 
         # Quality filter
-        layout.addWidget(QLabel("Quality:"))
+        layout.addWidget(QLabel(self.tr("Quality:")))
         self._quality_combo = QComboBox()
         self._quality_combo.addItem("")
         self._quality_combo.setMinimumWidth(90)
         layout.addWidget(self._quality_combo)
 
         # Master filter
-        layout.addWidget(QLabel("Master:"))
+        layout.addWidget(QLabel(self.tr("Master:")))
         self._master_combo = QComboBox()
         self._master_combo.addItem("")
         self._master_combo.setMinimumWidth(90)
         layout.addWidget(self._master_combo)
 
         # Missing filter
-        layout.addWidget(QLabel("Missing:"))
+        layout.addWidget(QLabel(self.tr("Missing:")))
         self._missing_combo = QComboBox()
         self._missing_combo.addItem("")
         self._missing_combo.addItem("Yes")
@@ -72,7 +72,7 @@ class SearchBar(QWidget):
         layout.addWidget(self._missing_combo)
 
         # Clear button
-        self._clear_btn = QPushButton("Clear")
+        self._clear_btn = QPushButton(self.tr("Clear"))
         self._clear_btn.setMaximumWidth(50)
         layout.addWidget(self._clear_btn)
 

@@ -28,10 +28,10 @@ def test_empty_language_is_a_noop() -> None:
 
 
 def test_missing_qm_is_a_noop() -> None:
-    """Spanish selected but no compiled catalogue present: no crash."""
+    """A language without a compiled catalogue is a no-op, not a crash."""
     app = Mock()
 
-    install_translator(app, "es")
+    install_translator(app, "fr")
 
     app.installTranslator.assert_not_called()
     assert "_bootleg_translator" not in app.__dict__

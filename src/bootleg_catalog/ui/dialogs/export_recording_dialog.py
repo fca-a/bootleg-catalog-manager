@@ -95,24 +95,24 @@ class _ExportRecordingFormDialog(QDialog):
         main_layout.addSpacing(4)
 
         # --- Technical section (read-only) ---
-        tech_group = QGroupBox("Technical Information")
+        tech_group = QGroupBox(self.tr("Technical Information"))
         tech_layout = QFormLayout(tech_group)
         tech_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
         self._tech_labels: dict[str, QLabel] = {}
         tech_fields = [
-            ("Extension", recording.extension or ""),
-            ("File Size", format_file_size(recording.file_size)),
-            ("Duration", format_duration(recording.duration)),
-            ("Container", recording.container_format or ""),
-            ("Video Codec", recording.video_codec or ""),
-            ("Resolution", self._format_resolution(recording)),
-            ("Frame Rate", f"{recording.frame_rate:.2f} fps" if recording.frame_rate else ""),
-            ("Pixel Format", recording.pixel_format or ""),
-            ("Audio Codec", recording.audio_codec or ""),
-            ("Audio Channels", str(recording.audio_channels) if recording.audio_channels is not None else ""),
-            ("Sample Rate", f"{recording.audio_sample_rate} Hz" if recording.audio_sample_rate else ""),
-            ("Audio Bitrate", self._format_bitrate(recording)),
+            (self.tr("Extension"), recording.extension or ""),
+            (self.tr("File Size"), format_file_size(recording.file_size)),
+            (self.tr("Duration"), format_duration(recording.duration)),
+            (self.tr("Container"), recording.container_format or ""),
+            (self.tr("Video Codec"), recording.video_codec or ""),
+            (self.tr("Resolution"), self._format_resolution(recording)),
+            (self.tr("Frame Rate"), f"{recording.frame_rate:.2f} fps" if recording.frame_rate else ""),
+            (self.tr("Pixel Format"), recording.pixel_format or ""),
+            (self.tr("Audio Codec"), recording.audio_codec or ""),
+            (self.tr("Audio Channels"), str(recording.audio_channels) if recording.audio_channels is not None else ""),
+            (self.tr("Sample Rate"), f"{recording.audio_sample_rate} Hz" if recording.audio_sample_rate else ""),
+            (self.tr("Audio Bitrate"), self._format_bitrate(recording)),
         ]
 
         for label_text, value in tech_fields:
@@ -128,7 +128,7 @@ class _ExportRecordingFormDialog(QDialog):
         main_layout.addSpacing(4)
 
         # --- Archival section (editable) ---
-        archival_group = QGroupBox("Archival Fields")
+        archival_group = QGroupBox(self.tr("Archival Fields"))
         archival_layout = QFormLayout(archival_group)
         archival_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
@@ -178,7 +178,7 @@ class _ExportRecordingFormDialog(QDialog):
 
         # Trade Status Date — only meaningful for "NFT" (Not For Trade).
         # A plain text field matches the dialog's existing Date field.
-        self.trade_status_date_label = QLabel("Trade Status Date")
+        self.trade_status_date_label = QLabel(self.tr("Trade Status Date"))
         self.trade_status_date_edit = QLineEdit(
             "" if rec.trade_status_date is None else rec.trade_status_date
         )
@@ -200,28 +200,28 @@ class _ExportRecordingFormDialog(QDialog):
         self.description_edit.setPlainText("" if rec.description is None else rec.description)
 
         # Add rows
-        archival_layout.addRow("Title", self.title_edit)
-        archival_layout.addRow("Year", self.year_edit)
-        archival_layout.addRow("Date", self.date_edit)
-        archival_layout.addRow("Venue", self.venue_edit)
-        archival_layout.addRow("Location", self.location_edit)
-        archival_layout.addRow("Country", self.country_edit)
-        archival_layout.addRow("Tour", self.tour_edit)
-        archival_layout.addRow("Show", self.show_edit)
-        archival_layout.addRow("Cast", self.cast_edit)
-        archival_layout.addRow("Source", self.source_edit)
-        archival_layout.addRow("Type", self.type_edit)
-        archival_layout.addRow("Generation", self.generation_edit)
-        archival_layout.addRow("Quality", self.quality_edit)
-        archival_layout.addRow("Trade Status", self.trade_status_edit)
+        archival_layout.addRow(self.tr("Title"), self.title_edit)
+        archival_layout.addRow(self.tr("Year"), self.year_edit)
+        archival_layout.addRow(self.tr("Date"), self.date_edit)
+        archival_layout.addRow(self.tr("Venue"), self.venue_edit)
+        archival_layout.addRow(self.tr("Location"), self.location_edit)
+        archival_layout.addRow(self.tr("Country"), self.country_edit)
+        archival_layout.addRow(self.tr("Tour"), self.tour_edit)
+        archival_layout.addRow(self.tr("Show"), self.show_edit)
+        archival_layout.addRow(self.tr("Cast"), self.cast_edit)
+        archival_layout.addRow(self.tr("Source"), self.source_edit)
+        archival_layout.addRow(self.tr("Type"), self.type_edit)
+        archival_layout.addRow(self.tr("Generation"), self.generation_edit)
+        archival_layout.addRow(self.tr("Quality"), self.quality_edit)
+        archival_layout.addRow(self.tr("Trade Status"), self.trade_status_edit)
         archival_layout.addRow(
             self.trade_status_date_label, self.trade_status_date_edit,
         )
-        archival_layout.addRow("Audio Source", self.audio_source_edit)
-        archival_layout.addRow("Video Source", self.video_source_edit)
-        archival_layout.addRow("Master", self.master_edit)
-        archival_layout.addRow("Notes", self.notes_edit)
-        archival_layout.addRow("Description", self.description_edit)
+        archival_layout.addRow(self.tr("Audio Source"), self.audio_source_edit)
+        archival_layout.addRow(self.tr("Video Source"), self.video_source_edit)
+        archival_layout.addRow(self.tr("Master"), self.master_edit)
+        archival_layout.addRow(self.tr("Notes"), self.notes_edit)
+        archival_layout.addRow(self.tr("Description"), self.description_edit)
 
         main_layout.addWidget(archival_group)
 
@@ -231,9 +231,9 @@ class _ExportRecordingFormDialog(QDialog):
         # --- Buttons ---
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
-        self._save_btn = QPushButton("Save")
+        self._save_btn = QPushButton(self.tr("Save"))
         self._save_btn.setDefault(True)
-        self._cancel_btn = QPushButton("Cancel")
+        self._cancel_btn = QPushButton(self.tr("Cancel"))
         btn_layout.addWidget(self._save_btn)
         btn_layout.addWidget(self._cancel_btn)
         layout.addLayout(btn_layout)
@@ -272,7 +272,7 @@ class _ExportRecordingFormDialog(QDialog):
             except ValueError:
                 QMessageBox.warning(
                     self,
-                    "Invalid Year",
+                    self.tr("Invalid Year"),
                     f'"{year_text}" is not a valid year. '
                     f"Enter a whole number or leave empty.",
                 )

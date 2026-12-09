@@ -89,7 +89,7 @@ class ScreenshotManagerDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Screenshots")
+        self.setWindowTitle(self.tr("Screenshots"))
         # Copies: the input recording is never mutated.
         self._paths = list(recording.screenshot_paths)
         self._manual = set(recording.manual_paths)
@@ -128,8 +128,8 @@ class ScreenshotManagerDialog(QDialog):
             # next to them.  Keyed on the rip flag, not on the extension
             # label.
             hint = QLabel(
-                "Disk-based rips are not auto-analyzed; "
-                "add screenshots manually.",
+                self.tr("Disk-based rips are not auto-analyzed; "
+                "add screenshots manually."),
                 self,
             )
             hint.setObjectName("ripHintLabel")
@@ -144,7 +144,7 @@ class ScreenshotManagerDialog(QDialog):
         self._scroll.setWidget(container)
         layout.addWidget(self._scroll)
 
-        self._add_btn = QPushButton("Add Image\u2026", self)
+        self._add_btn = QPushButton(self.tr("Add Image\u2026"), self)
         self._add_btn.setObjectName("addImageButton")
         self._add_btn.clicked.connect(self._on_add_image)
         if self._split is not None:
@@ -153,7 +153,7 @@ class ScreenshotManagerDialog(QDialog):
             self._add_btn.hide()
         layout.addWidget(self._add_btn)
 
-        self._generate_btn = QPushButton("Generate Screenshots\u2026", self)
+        self._generate_btn = QPushButton(self.tr("Generate Screenshots\u2026"), self)
         self._generate_btn.setObjectName("generateScreenshotsButton")
         self._generate_btn.clicked.connect(self._on_generate_screenshots)
         layout.addWidget(self._generate_btn)
@@ -285,17 +285,17 @@ class ScreenshotManagerDialog(QDialog):
         origin.setObjectName("originLabel")
         inner.addWidget(origin)
 
-        remove_btn = QPushButton("Remove", row)
+        remove_btn = QPushButton(self.tr("Remove"), row)
         remove_btn.setObjectName("removeButton")
         remove_btn.clicked.connect(lambda: self._on_remove(index))
         inner.addWidget(remove_btn)
 
-        up_btn = QPushButton("Move Up", row)
+        up_btn = QPushButton(self.tr("Move Up"), row)
         up_btn.setObjectName("upButton")
         up_btn.clicked.connect(lambda: self._on_move(index, -1))
         inner.addWidget(up_btn)
 
-        down_btn = QPushButton("Move Down", row)
+        down_btn = QPushButton(self.tr("Move Down"), row)
         down_btn.setObjectName("downButton")
         down_btn.clicked.connect(lambda: self._on_move(index, 1))
         inner.addWidget(down_btn)
@@ -332,7 +332,7 @@ class ScreenshotManagerDialog(QDialog):
 
     def _pick_image(self) -> str | None:
         """Open the image picker; ``None`` on cancel or a listed path."""
-        path, _ = QFileDialog.getOpenFileName(self, "Add Image", "", _IMAGE_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, self.tr("Add Image"), "", _IMAGE_FILTER)
         if not path:
             return None
         if path in self._paths:
@@ -374,8 +374,8 @@ class ScreenshotManagerDialog(QDialog):
         if not self._duration:
             QMessageBox.information(
                 self,
-                "Generate Screenshots",
-                "This recording has no known duration.",
+                self.tr("Generate Screenshots"),
+                self.tr("This recording has no known duration."),
             )
             return
 
@@ -390,10 +390,10 @@ class ScreenshotManagerDialog(QDialog):
             if not modal.use_random_timestamps:
                 QMessageBox.information(
                     self,
-                    "Generate Screenshots",
-                    "Manual timestamps are not supported for multi-part "
+                    self.tr("Generate Screenshots"),
+                    self.tr("Manual timestamps are not supported for multi-part "
                     "recordings. Use Auto, then adjust the resulting "
-                    "images in the Screenshot Manager.",
+                    "images in the Screenshot Manager."),
                 )
                 return
             self._start_multipart_generation(
@@ -510,7 +510,7 @@ class ScreenshotManagerDialog(QDialog):
         self._status_label.clear()
         self._status_label.hide()
         self._set_generating(False)
-        QMessageBox.warning(self, "Screenshot Error", message)
+        QMessageBox.warning(self, self.tr("Screenshot Error"), message)
 
     def _set_generating(self, running: bool) -> None:
         """Lock every dialog control while the worker runs."""
@@ -540,7 +540,7 @@ class GenerateScreenshotsDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Generate Screenshots")
+        self.setWindowTitle(self.tr("Generate Screenshots"))
         self.setModal(True)
         self._duration = float(recording_duration)
         self._manual_values: list[float] = []
@@ -548,7 +548,7 @@ class GenerateScreenshotsDialog(QDialog):
         layout = QVBoxLayout(self)
 
         count_row = QHBoxLayout()
-        count_row.addWidget(QLabel("How many:", self))
+        count_row.addWidget(QLabel(self.tr("How many:"), self))
         self._count_spin = QSpinBox(self)
         self._count_spin.setObjectName("frameCountSpin")
         self._count_spin.setRange(1, 20)
@@ -557,29 +557,29 @@ class GenerateScreenshotsDialog(QDialog):
         count_row.addStretch()
         layout.addLayout(count_row)
 
-        self._auto_radio = QRadioButton("Random timestamps", self)
+        self._auto_radio = QRadioButton(self.tr("Random timestamps"), self)
         self._auto_radio.setObjectName("randomTimestampsRadio")
         self._auto_radio.setChecked(True)
         self._auto_radio.toggled.connect(self._on_mode_changed)
         layout.addWidget(self._auto_radio)
 
-        self._manual_radio = QRadioButton("Manual timestamps", self)
+        self._manual_radio = QRadioButton(self.tr("Manual timestamps"), self)
         self._manual_radio.setObjectName("manualTimestampsRadio")
         layout.addWidget(self._manual_radio)
 
-        self._manual_box = QGroupBox("Manual timestamps", self)
+        self._manual_box = QGroupBox(self.tr("Manual timestamps"), self)
         self._manual_box.setObjectName("manualTimestampsBox")
         manual_layout = QVBoxLayout(self._manual_box)
         self._manual_rows = QVBoxLayout()
         manual_layout.addLayout(self._manual_rows)
-        self._add_row_btn = QPushButton("+ Add", self._manual_box)
+        self._add_row_btn = QPushButton(self.tr("+ Add"), self._manual_box)
         self._add_row_btn.setObjectName("addTimestampButton")
         self._add_row_btn.clicked.connect(self._on_add_timestamp_row)
         manual_layout.addWidget(self._add_row_btn)
         layout.addWidget(self._manual_box)
 
         self._overwrite_check = QCheckBox(
-            "Overwrite existing screenshots", self,
+            self.tr("Overwrite existing screenshots"), self,
         )
         self._overwrite_check.setObjectName("overwriteCheckbox")
         layout.addWidget(self._overwrite_check)
@@ -668,7 +668,7 @@ class GenerateScreenshotsDialog(QDialog):
             )
             inner.addWidget(spin)
 
-            remove_btn = QPushButton("\u2212 Remove", row)
+            remove_btn = QPushButton(self.tr("\u2212 Remove"), row)
             remove_btn.setObjectName("removeTimestampButton")
             remove_btn.clicked.connect(
                 lambda i=index: self._on_remove_timestamp_row(i),

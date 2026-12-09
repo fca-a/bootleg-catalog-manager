@@ -41,14 +41,14 @@ class PartOrderDialog(QDialog):
         super().__init__(parent)
         self._cancelled = False
 
-        self.setWindowTitle("Choose the Part Order")
+        self.setWindowTitle(self.tr("Choose the Part Order"))
         self.setMinimumSize(460, 320)
 
         layout = QVBoxLayout(self)
         layout.addWidget(
             QLabel(
-                "Drag the rows or use the buttons to order the parts. "
-                "The first item is part 1.",
+                self.tr("Drag the rows or use the buttons to order the parts. "
+                "The first item is part 1."),
                 self,
             )
         )
@@ -72,10 +72,10 @@ class PartOrderDialog(QDialog):
         layout.addWidget(self._list, stretch=1)
 
         move_row = QHBoxLayout()
-        self._up_btn = QPushButton("Move Up", self)
+        self._up_btn = QPushButton(self.tr("Move Up"), self)
         self._up_btn.setObjectName("moveUpButton")
         self._up_btn.clicked.connect(lambda: self._move_current(-1))
-        self._down_btn = QPushButton("Move Down", self)
+        self._down_btn = QPushButton(self.tr("Move Down"), self)
         self._down_btn.setObjectName("moveDownButton")
         self._down_btn.clicked.connect(lambda: self._move_current(1))
         move_row.addWidget(self._up_btn)

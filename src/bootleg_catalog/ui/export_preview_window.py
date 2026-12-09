@@ -44,6 +44,7 @@ from bootleg_catalog.core.layout_manager import (
     default_layout,
 )
 from bootleg_catalog.core.layout_pdf_exporter import export_layout_pdf
+from bootleg_catalog.core.layout_docx_exporter import export_layout_docx
 from bootleg_catalog.core.layout_xlsx_exporter import LayoutXLSXExportError, export_layout_xlsx
 from bootleg_catalog.core.multi_part import aggregate_parts, apply_resolutions
 from bootleg_catalog.core.recent_sessions import RecentSessions
@@ -264,6 +265,10 @@ class ExportPreviewWindow(QMainWindow):
         self._export_xlsx_btn = QPushButton(self.tr("Export XLSX\u2026"))
         self._export_xlsx_btn.clicked.connect(self._on_export_xlsx)
         toolbar.addWidget(self._export_xlsx_btn)
+
+        self._export_docx_btn = QPushButton(self.tr("Export DOCX\u2026"))
+        self._export_docx_btn.clicked.connect(self._on_export_docx)
+        toolbar.addWidget(self._export_docx_btn)
 
         self._close_btn = QPushButton(self.tr("Close"))
         self._close_btn.clicked.connect(self.close)
@@ -1405,6 +1410,51 @@ class ExportPreviewWindow(QMainWindow):
             )
         except LayoutXLSXExportError as exc:
             QMessageBox.warning(self, self.tr("Export Error"), str(exc))
+
+    # -- Export DOCX flow --------------------------------------------------
+
+    def _on_export_docx(self) -> None:
+        """Export the current session as DOCX (simplified PDF rendition)."""
+        reply = QMessageBox.warning(
+            self,
+            self.tr("DOCX export limitations"),
+            self.tr(
+                "The DOCX export is a simplified version of the PDF. "
+                "Screenshots and background colors are not included yet. "
+                "Continue?"
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            self.tr("Export DOCX"),
+            "bootleg-export.docx",
+            self.tr("Word Document (*.docx)"),
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".docx"):
+            path += ".docx"
+
+        try:
+            document = self._service.build_document()
+            screenshots = self._build_screenshots_dict()
+            export_layout_docx(
+                document, path, screenshot_paths_by_recording=screenshots,
+            )
+        except Exception as exc:
+            get_logger().warning("DOCX export failed: %s", exc)
+            QMessageBox.warning(self, self.tr("Export Error"), str(exc))
+            return
+        QMessageBox.information(
+            self,
+            self.tr("Exported"),
+            self.tr("DOCX saved to:\n%1").replace("%1", path),
+        )
 
     # -- Helpers -----------------------------------------------------------
 

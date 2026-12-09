@@ -53,7 +53,7 @@ _CELL_MARGIN_VERTICAL_TWIPS = 60
 _CELL_MARGIN_HORIZONTAL_TWIPS = 120
 _GAP_FONT_SIZE_PT = 4
 _JPEG_QUALITY = 85
-_RECORDING_SPACER_PT = 6
+_RECORDING_SPACER_PT = 18
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +166,19 @@ def _set_cell_margins(
     tcPr.append(tcMar)
 
 
+def _insert_tblpr_child(tblPr, child, successors: tuple[str, ...]) -> None:
+    """Insert a ``w:tblPr`` child in schema order.
+
+    ``BaseOxmlElement.insert_element_before`` places *child* before the
+    first sibling whose tag is listed in *successors*; falling back to an
+    append keeps this working if the private helper disappears.
+    """
+    try:
+        tblPr.insert_element_before(child, *successors)
+    except (AttributeError, ValueError):
+        tblPr.append(child)
+
+
 def _set_table_no_borders(table) -> None:
     """Remove all table borders so only cell shading is visible."""
     tblPr = table._tbl.tblPr
@@ -174,7 +187,11 @@ def _set_table_no_borders(table) -> None:
         node = OxmlElement(f"w:{edge}")
         node.set(qn("w:val"), "nil")
         borders.append(node)
-    tblPr.append(borders)
+    _insert_tblpr_child(
+        tblPr,
+        borders,
+        ("w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook"),
+    )
 
 
 def _set_table_zero_cell_margins(table) -> None:
@@ -186,26 +203,120 @@ def _set_table_zero_cell_margins(table) -> None:
         node.set(qn("w:w"), "0")
         node.set(qn("w:type"), "dxa")
         cell_mar.append(node)
-    tblPr.append(cell_mar)
+    _insert_tblpr_child(tblPr, cell_mar, ("w:tblLook",))
+
+
+def _set_table_zero_spacing(table) -> None:
+    """Zero the table's cell spacing and indent.
+
+    Word has no per-table before/after margin for inline tables — the
+    surrounding paragraph spacing controls that — but ``tblCellSpacing``
+    and ``tblInd`` can still introduce visible offsets, so both are
+    pinned to zero.
+    """
+    tblPr = table._tbl.tblPr
+
+    cell_spacing = OxmlElement("w:tblCellSpacing")
+    cell_spacing.set(qn("w:w"), "0")
+    cell_spacing.set(qn("w:type"), "dxa")
+    _insert_tblpr_child(
+        tblPr,
+        cell_spacing,
+        (
+            "w:tblInd", "w:tblBorders", "w:shd", "w:tblLayout",
+            "w:tblCellMar", "w:tblLook",
+        ),
+    )
+
+    indent = OxmlElement("w:tblInd")
+    indent.set(qn("w:w"), "0")
+    indent.set(qn("w:type"), "dxa")
+    _insert_tblpr_child(
+        tblPr,
+        indent,
+        (
+            "w:tblBorders", "w:shd", "w:tblLayout", "w:tblCellMar",
+            "w:tblLook",
+        ),
+    )
+
+
+def _set_paragraph_mark_size(paragraph, size_pt: float) -> None:
+    """Set the paragraph mark's font size (half-points in ``w:sz``)."""
+    pPr = paragraph._p.get_or_add_pPr()
+    rPr = pPr.find(qn("w:rPr"))
+    if rPr is None:
+        rPr = OxmlElement("w:rPr")
+        pPr.append(rPr)
+    for old in rPr.findall(qn("w:sz")):
+        rPr.remove(old)
+    sz = OxmlElement("w:sz")
+    sz.set(qn("w:val"), str(round(size_pt * 2)))
+    rPr.append(sz)
+
+
+def _zero_paragraph_spacing(paragraph, *, line_spacing_pt: float | None = None) -> None:
+    """Remove Word's default paragraph spacing.
+
+    *line_spacing_pt* sets an exact line height; otherwise single
+    spacing is used.
+    """
+    fmt = paragraph.paragraph_format
+    fmt.space_before = Pt(0)
+    fmt.space_after = Pt(0)
+    if line_spacing_pt is None:
+        fmt.line_spacing = 1.0
+    else:
+        fmt.line_spacing = Pt(line_spacing_pt)
+
+    # The default template defines an 18 pt document grid; with
+    # snap-to-grid left on Word rounds every line height up to the grid,
+    # which silently reintroduces large gaps.  Opt out per paragraph.
+    pPr = paragraph._p.get_or_add_pPr()
+    if pPr.find(qn("w:snapToGrid")) is None:
+        snap = OxmlElement("w:snapToGrid")
+        snap.set(qn("w:val"), "0")
+        pPr.insert_element_before(
+            snap,
+            "w:spacing", "w:ind", "w:contextualSpacing",
+            "w:mirrorIndents", "w:suppressOverlap", "w:jc",
+            "w:textDirection", "w:textAlignment", "w:textboxTightWrap",
+            "w:outlineLvl", "w:divId", "w:cnfStyle", "w:rPr",
+        )
 
 
 # ---------------------------------------------------------------------------
 # Screenshot table
 # ---------------------------------------------------------------------------
 
-def _add_image_table(cell, paths: list[str], usable_width_in: float) -> None:
+def _add_image_table(
+    cell,
+    paths: list[str],
+    usable_width_in: float,
+    fill: str | None = None,
+) -> None:
     """Append a nested 3-column image grid to *cell*.
 
     Images fill their cell edge-to-edge: the table has no borders, zero
     cell margins and fixed column widths of one third of the usable
     width.  Every image is re-encoded to JPEG first (smaller document,
-    and it also rescues JPEGs python-docx cannot parse directly).
+    and it also rescues JPEGs python-docx cannot parse directly).  When
+    *fill* is given, every grid cell carries the same shading as the
+    parent block so the images sit visually inside the grey band.
     """
     columns = _SCREENSHOT_COLUMNS
     rows = math.ceil(len(paths) / columns)
     table = cell.add_table(rows=rows, cols=columns)
+    # python-docx appends a required paragraph after the table; keep it
+    # but collapse it to a 1 pt line so it adds no visible padding.
+    if cell.paragraphs:
+        trailing = cell.paragraphs[-1]
+        _zero_paragraph_spacing(trailing, line_spacing_pt=1)
+        trailing.add_run("").font.size = Pt(1)
+        _set_paragraph_mark_size(trailing, 1)
     _set_table_no_borders(table)
     _set_table_zero_cell_margins(table)
+    _set_table_zero_spacing(table)
     table.autofit = False
 
     column_width_in = usable_width_in / columns
@@ -213,11 +324,15 @@ def _add_image_table(cell, paths: list[str], usable_width_in: float) -> None:
         column.width = Inches(column_width_in)
     for table_cell in table._cells:
         table_cell.width = Inches(column_width_in)
+        _set_cell_margins(table_cell, top=0, bottom=0, left=0, right=0)
+        if fill:
+            _set_cell_shading(table_cell, fill)
+        for paragraph in table_cell.paragraphs:
+            _zero_paragraph_spacing(paragraph)
 
     for index, raw_path in enumerate(paths):
         row_idx, col_idx = divmod(index, columns)
         img_cell = table.cell(row_idx, col_idx)
-        _set_cell_margins(img_cell, top=0, bottom=0, left=0, right=0)
         try:
             path = Path(raw_path)
             if not path.is_file():
@@ -229,9 +344,7 @@ def _add_image_table(cell, paths: list[str], usable_width_in: float) -> None:
                 )
             buffer.seek(0)
             paragraph = img_cell.paragraphs[0]
-            fmt = paragraph.paragraph_format
-            fmt.space_before = Pt(0)
-            fmt.space_after = Pt(0)
+            _zero_paragraph_spacing(paragraph)
             paragraph.add_run().add_picture(
                 buffer, width=Inches(column_width_in),
             )
@@ -245,7 +358,7 @@ def _add_image_table(cell, paths: list[str], usable_width_in: float) -> None:
 
 
 def _add_recording_spacer(doc) -> None:
-    """Add a 6 pt spacer paragraph so Word keeps recording blocks apart."""
+    """Add an 18 pt spacer paragraph between two recording blocks."""
     paragraph = doc.add_paragraph()
     fmt = paragraph.paragraph_format
     fmt.space_before = Pt(0)
@@ -254,14 +367,9 @@ def _add_recording_spacer(doc) -> None:
     run = paragraph.add_run("")
     run.font.size = Pt(_RECORDING_SPACER_PT)
 
-    # The paragraph mark itself must be 6 pt too, otherwise the empty
-    # paragraph still occupies a full 10 pt line.
-    pPr = paragraph._p.get_or_add_pPr()
-    rPr = OxmlElement("w:rPr")
-    sz = OxmlElement("w:sz")
-    sz.set(qn("w:val"), str(_RECORDING_SPACER_PT * 2))
-    rPr.append(sz)
-    pPr.append(rPr)
+    # The paragraph mark itself must be the spacer size too, otherwise
+    # the empty paragraph still occupies a full 10 pt line.
+    _set_paragraph_mark_size(paragraph, _RECORDING_SPACER_PT)
 
 
 # ---------------------------------------------------------------------------
@@ -288,6 +396,7 @@ def _add_recording(
     """Render one recording as a single keep-together outer table."""
     table = doc.add_table(rows=1, cols=1)
     _set_table_no_borders(table)
+    _set_table_zero_spacing(table)
     row = table.rows[0]
     _set_row_cant_split(row)
     cell = table.cell(0, 0)
@@ -305,12 +414,15 @@ def _add_recording(
 
     first_used = False
 
-    def add_paragraph():
+    def add_paragraph(*, line_spacing_pt: float | None = None):
         nonlocal first_used
         if not first_used:
             first_used = True
-            return cell.paragraphs[0]
-        return cell.add_paragraph()
+            paragraph = cell.paragraphs[0]
+        else:
+            paragraph = cell.add_paragraph()
+        _zero_paragraph_spacing(paragraph, line_spacing_pt=line_spacing_pt)
+        return paragraph
 
     if header_text:
         for header_line in header_text.split("\n"):
@@ -318,19 +430,33 @@ def _add_recording(
             run.bold = True
             run.font.size = Pt(_SECTION_HEADER_SIZE_PT)
         # Small gap between header and body.
-        gap_run = add_paragraph().add_run("")
+        gap_paragraph = add_paragraph(line_spacing_pt=_GAP_FONT_SIZE_PT)
+        gap_run = gap_paragraph.add_run("")
         gap_run.font.size = Pt(_GAP_FONT_SIZE_PT)
+        _set_paragraph_mark_size(gap_paragraph, _GAP_FONT_SIZE_PT)
 
     paths = _screenshot_paths(resolved_rec, screenshot_map)
     cursor = 0
+    pending_blanks = 0
+
+    def flush_blank_lines() -> None:
+        nonlocal pending_blanks
+        for _ in range(pending_blanks):
+            add_paragraph()
+        pending_blanks = 0
+
     for line in resolved_rec.lines:
         segments = _split_screenshot_segments(line)
         if not segments:
-            # Preserve blank layout lines as blank paragraphs.
-            add_paragraph()
+            # Preserve blank layout lines, but hold them until we know
+            # what follows (an image table must touch the text above).
+            pending_blanks += 1
             continue
         for kind, payload in segments:
             if kind == "screenshot":
+                # Drop blank lines directly before a screenshot grid so
+                # the images sit flush against the body text.
+                pending_blanks = 0
                 try:
                     count = int(payload.content)
                 except (TypeError, ValueError):
@@ -338,17 +464,16 @@ def _add_recording(
                 chunk = paths[cursor:cursor + count]
                 cursor += count
                 if chunk:
-                    _add_image_table(cell, chunk, usable_width_in)
+                    _add_image_table(
+                        cell, chunk, usable_width_in, fill=fill,
+                    )
                 continue
+            flush_blank_lines()
             paragraph = add_paragraph()
             for elem in payload.elements:
                 run = paragraph.add_run(elem.text)
                 _apply_run_style(run, elem.style)
-
-    # Word requires a paragraph after a table at the end of a cell;
-    # this is the one paragraph excluded from keep_with_next.
-    if cell.tables:
-        cell.add_paragraph()
+    flush_blank_lines()
 
     # Keep every paragraph but the trailing empty one with the next one.
     paragraphs = list(cell.paragraphs)
@@ -360,6 +485,7 @@ def _add_header_only_table(doc, section, page_config) -> None:
     """Render a show header for a section that has no recordings."""
     table = doc.add_table(rows=1, cols=1)
     _set_table_no_borders(table)
+    _set_table_zero_spacing(table)
     _set_row_cant_split(table.rows[0])
     cell = table.cell(0, 0)
     show_header_bg = getattr(page_config, "show_header_background_color", None)
@@ -376,8 +502,11 @@ def _add_header_only_table(doc, section, page_config) -> None:
         nonlocal first_used
         if not first_used:
             first_used = True
-            return cell.paragraphs[0]
-        return cell.add_paragraph()
+            paragraph = cell.paragraphs[0]
+        else:
+            paragraph = cell.add_paragraph()
+        _zero_paragraph_spacing(paragraph)
+        return paragraph
 
     for header_line in header_text.split("\n"):
         run = add_paragraph().add_run(header_line)
@@ -462,7 +591,8 @@ def export_layout_docx(
     # --- Show sections (continuous, no forced page breaks) ---
     for index, section in enumerate(document.show_sections):
         if index > 0 and document.separator:
-            doc.add_paragraph(document.separator)
+            separator = doc.add_paragraph(document.separator)
+            _zero_paragraph_spacing(separator)
 
         if not section.recordings:
             _add_header_only_table(doc, section, page_config)

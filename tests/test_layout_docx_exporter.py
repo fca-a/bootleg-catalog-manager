@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 from docx.oxml.ns import qn
+from docx.shared import Pt
+from docx.text.paragraph import Paragraph
 
 from bootleg_catalog.core.field_resolver import ResolvedElement, ResolvedLine
 from bootleg_catalog.core.layout_docx_exporter import (
@@ -399,7 +401,77 @@ class TestLayoutDOCXExport:
         assert spacer.tag == qn("w:p")
         sizes = spacer.findall(".//" + qn("w:sz"))
         assert sizes
-        assert all(node.get(qn("w:val")) == "12" for node in sizes)
+        assert all(node.get(qn("w:val")) == "36" for node in sizes)
+
+    def test_spacer_is_18pt(self, tmp_path: Path) -> None:
+        """The spacer paragraph is exactly 18 pt with no other spacing."""
+        rec1 = _make_resolved_recording(source_path="C:/media/a.mkv")
+        rec2 = _make_resolved_recording(source_path="C:/media/b.mkv")
+        doc_model = _make_document(recordings=[rec1, rec2])
+        out = tmp_path / "spacer18.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        body = list(doc.element.body)
+        table_indexes = [
+            i for i, child in enumerate(body) if child.tag == qn("w:tbl")
+        ]
+        spacer = Paragraph(body[table_indexes[0] + 1], doc)
+        assert spacer.paragraph_format.line_spacing == Pt(18)
+        assert spacer.paragraph_format.space_before == Pt(0)
+        assert spacer.paragraph_format.space_after == Pt(0)
+
+    def test_no_default_paragraph_spacing(self, tmp_path: Path) -> None:
+        """Every paragraph in a recording block has zero before/after."""
+        images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(3)]
+        rec = _image_recording(3)
+        doc_model = _make_document(recordings=[rec])
+        mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
+        out = tmp_path / "nospacing.docx"
+        export_layout_docx(
+            doc_model, out, screenshot_paths_by_recording=mapping,
+        )
+        import docx
+        doc = docx.Document(out)
+        cell = doc.tables[0].cell(0, 0)
+        paragraphs = list(cell.paragraphs)
+        for grid in cell.tables:
+            for row in grid.rows:
+                for grid_cell in row.cells:
+                    paragraphs.extend(grid_cell.paragraphs)
+        assert paragraphs
+        for paragraph in paragraphs:
+            assert paragraph.paragraph_format.space_before == Pt(0)
+            assert paragraph.paragraph_format.space_after == Pt(0)
+
+    def test_images_inside_gray_block(self, tmp_path: Path) -> None:
+        """Nested image cells carry the same fill as the parent block."""
+        images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(3)]
+        rec = _image_recording(3)
+        doc_model = _make_document(
+            page_config=PageConfig(text_background_color="#f3f4f6"),
+            recordings=[rec],
+        )
+        mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
+        out = tmp_path / "graygrid.docx"
+        export_layout_docx(
+            doc_model, out, screenshot_paths_by_recording=mapping,
+        )
+        import docx
+        doc = docx.Document(out)
+        cell = doc.tables[0].cell(0, 0)
+        parent_shd = cell._tc.tcPr.find(qn("w:shd"))
+        assert parent_shd is not None
+        parent_fill = parent_shd.get(qn("w:fill"))
+        assert parent_fill == "f3f4f6"
+        grids = cell.tables
+        assert grids
+        for grid in grids:
+            for row in grid.rows:
+                for grid_cell in row.cells:
+                    shd = grid_cell._tc.tcPr.find(qn("w:shd"))
+                    assert shd is not None
+                    assert shd.get(qn("w:fill")) == parent_fill
 
     def test_no_spacer_after_last_recording(self, tmp_path: Path) -> None:
         """The last recording is followed by the show separator, no spacer."""

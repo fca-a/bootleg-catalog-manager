@@ -80,6 +80,26 @@ def _make_resolved_recording(
     return ResolvedRecording(recording=rec, lines=lines)
 
 
+def _screenshot_line(count: int) -> ResolvedLine:
+    return ResolvedLine(elements=[
+        ResolvedElement(text="", kind="screenshot", content=str(count)),
+    ])
+
+
+def _image_recording(
+    count: int,
+    source_path: str = "C:/media/shots.mkv",
+) -> ResolvedRecording:
+    """A recording whose layout asks for exactly *count* screenshots."""
+    return _make_resolved_recording(
+        source_path=source_path,
+        lines=[
+            ResolvedLine(elements=[ResolvedElement(text="2:00:00")]),
+            _screenshot_line(count),
+        ],
+    )
+
+
 def _make_document(
     show_name: str = "Test Show",
     recordings: list[ResolvedRecording] | None = None,
@@ -243,9 +263,9 @@ class TestLayoutDOCXExport:
     # -- P4b: screenshots, backgrounds, keep-together ----------------------
 
     def test_images_embedded(self, tmp_path: Path) -> None:
-        """Three screenshots produce three inline images."""
+        """A [Screenshot:3] line produces three inline images."""
         images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(3)]
-        rec = _make_resolved_recording(source_path="C:/media/shots.mkv")
+        rec = _image_recording(3)
         doc_model = _make_document(recordings=[rec])
         mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
         out = tmp_path / "images.docx"
@@ -259,7 +279,7 @@ class TestLayoutDOCXExport:
     def test_com_segment_jpeg_still_embeds(self, tmp_path: Path) -> None:
         """A JPEG rejected by python-docx is re-encoded and embedded."""
         image = _make_com_segment_jpeg(tmp_path / "com.jpg")
-        rec = _make_resolved_recording(source_path="C:/media/com.mkv")
+        rec = _image_recording(1, source_path="C:/media/com.mkv")
         doc_model = _make_document(recordings=[rec])
         mapping = {"C:/media/com.mkv": [str(image)]}
         out = tmp_path / "com.docx"
@@ -273,7 +293,7 @@ class TestLayoutDOCXExport:
     def test_image_table_3_columns(self, tmp_path: Path) -> None:
         """Five screenshots use ceil(5 / 3) = 2 rows of 3 columns."""
         images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(5)]
-        rec = _make_resolved_recording(source_path="C:/media/shots.mkv")
+        rec = _image_recording(5)
         doc_model = _make_document(recordings=[rec])
         mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
         out = tmp_path / "grid.docx"
@@ -285,6 +305,137 @@ class TestLayoutDOCXExport:
         nested = doc.tables[0].cell(0, 0).tables[0]
         assert len(nested.rows) == 2
         assert len(nested.columns) == 3
+
+    def test_respects_layout_screenshot_n(self, tmp_path: Path) -> None:
+        """[Screenshot:3] embeds 3 of the 5 on-disk screenshots."""
+        images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(5)]
+        rec = _image_recording(3)
+        doc_model = _make_document(recordings=[rec])
+        mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
+        out = tmp_path / "n3.docx"
+        export_layout_docx(
+            doc_model, out, screenshot_paths_by_recording=mapping,
+        )
+        import docx
+        doc = docx.Document(out)
+        assert len(doc.inline_shapes) == 3
+        nested = doc.tables[0].cell(0, 0).tables[0]
+        assert len(nested.rows) == 1
+
+    def test_no_screenshot_token_no_images(self, tmp_path: Path) -> None:
+        """No [Screenshot:N] token means no images, even if files exist."""
+        images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(5)]
+        rec = _make_resolved_recording(source_path="C:/media/shots.mkv")
+        doc_model = _make_document(recordings=[rec])
+        mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
+        out = tmp_path / "none.docx"
+        export_layout_docx(
+            doc_model, out, screenshot_paths_by_recording=mapping,
+        )
+        import docx
+        doc = docx.Document(out)
+        assert len(doc.inline_shapes) == 0
+        assert doc.tables[0].cell(0, 0).tables == []
+
+    def test_image_cells_have_zero_margins(self, tmp_path: Path) -> None:
+        """The nested image table has zero cell margins on every side."""
+        images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(3)]
+        rec = _image_recording(3)
+        doc_model = _make_document(recordings=[rec])
+        mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
+        out = tmp_path / "margins.docx"
+        export_layout_docx(
+            doc_model, out, screenshot_paths_by_recording=mapping,
+        )
+        import docx
+        doc = docx.Document(out)
+        nested = doc.tables[0].cell(0, 0).tables[0]
+        cell_mar = nested._tbl.tblPr.find(qn("w:tblCellMar"))
+        assert cell_mar is not None
+        for edge in ("top", "left", "bottom", "right"):
+            node = cell_mar.find(qn(f"w:{edge}"))
+            assert node is not None
+            assert node.get(qn("w:w")) == "0"
+
+    def test_image_table_has_no_borders(self, tmp_path: Path) -> None:
+        """The nested image table has every border set to nil."""
+        images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(3)]
+        rec = _image_recording(3)
+        doc_model = _make_document(recordings=[rec])
+        mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
+        out = tmp_path / "borders.docx"
+        export_layout_docx(
+            doc_model, out, screenshot_paths_by_recording=mapping,
+        )
+        import docx
+        doc = docx.Document(out)
+        nested = doc.tables[0].cell(0, 0).tables[0]
+        borders = nested._tbl.tblPr.find(qn("w:tblBorders"))
+        assert borders is not None
+        for edge in (
+            "top", "left", "bottom", "right", "insideH", "insideV",
+        ):
+            node = borders.find(qn(f"w:{edge}"))
+            assert node is not None
+            assert node.get(qn("w:val")) == "nil"
+
+    def test_spacer_between_recordings(self, tmp_path: Path) -> None:
+        """Exactly one 6 pt spacer paragraph sits between recordings."""
+        rec1 = _make_resolved_recording(source_path="C:/media/a.mkv")
+        rec2 = _make_resolved_recording(source_path="C:/media/b.mkv")
+        doc_model = _make_document(recordings=[rec1, rec2])
+        out = tmp_path / "spacer.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        body = list(doc.element.body)
+        table_indexes = [
+            i for i, child in enumerate(body) if child.tag == qn("w:tbl")
+        ]
+        assert len(table_indexes) == 2
+        between = body[table_indexes[0] + 1:table_indexes[1]]
+        assert len(between) == 1
+        spacer = between[0]
+        assert spacer.tag == qn("w:p")
+        sizes = spacer.findall(".//" + qn("w:sz"))
+        assert sizes
+        assert all(node.get(qn("w:val")) == "12" for node in sizes)
+
+    def test_no_spacer_after_last_recording(self, tmp_path: Path) -> None:
+        """The last recording is followed by the show separator, no spacer."""
+        rec1 = _make_resolved_recording(source_path="C:/media/a.mkv")
+        rec2 = _make_resolved_recording(source_path="C:/media/b.mkv")
+        section1 = ResolvedShowSection(
+            show_name="Show 1",
+            header_lines=[ResolvedLine(elements=[ResolvedElement(text="Show 1")])],
+            recordings=[rec1],
+        )
+        section2 = ResolvedShowSection(
+            show_name="Show 2",
+            header_lines=[ResolvedLine(elements=[ResolvedElement(text="Show 2")])],
+            recordings=[rec2],
+        )
+        doc_model = ResolvedExportDocument(
+            layout=_make_layout(),
+            show_sections=[section1, section2],
+            separator="\u2500",
+        )
+        out = tmp_path / "last.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        body = list(doc.element.body)
+        table_indexes = [
+            i for i, child in enumerate(body) if child.tag == qn("w:tbl")
+        ]
+        assert len(table_indexes) == 2
+        between = body[table_indexes[0] + 1:table_indexes[1]]
+        assert len(between) == 1
+        separator = between[0]
+        assert separator.tag == qn("w:p")
+        text = "".join(t.text or "" for t in separator.iter(qn("w:t")))
+        assert text == "\u2500"
+        assert separator.find(".//" + qn("w:sz")) is None
 
     def test_gray_background_applied(self, tmp_path: Path) -> None:
         """text_background_color becomes a w:shd cell fill."""

@@ -33,6 +33,7 @@ from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 from PIL import Image
 
+from bootleg_catalog.core.layout_pdf_exporter import _split_screenshot_segments
 from bootleg_catalog.models.resolved_export import ResolvedExportDocument
 
 
@@ -41,7 +42,6 @@ class LayoutDOCXExportError(Exception):
 
 
 _MM_PER_INCH = 25.4
-_PX_PER_INCH = 96.0
 _DEFAULT_FONT = "Segoe UI"
 _BODY_FONT_SIZE_PT = 10
 _SECTION_HEADER_SIZE_PT = 13
@@ -51,8 +51,9 @@ _SCREENSHOT_COLUMNS = 3
 # ~4 px top/bottom and ~8 px left/right at 96 DPI (1 px = 15 twips).
 _CELL_MARGIN_VERTICAL_TWIPS = 60
 _CELL_MARGIN_HORIZONTAL_TWIPS = 120
-_SCREENSHOT_CELL_PADDING_IN = 0.08
 _GAP_FONT_SIZE_PT = 4
+_JPEG_QUALITY = 85
+_RECORDING_SPACER_PT = 6
 
 
 # ---------------------------------------------------------------------------
@@ -176,17 +177,42 @@ def _set_table_no_borders(table) -> None:
     tblPr.append(borders)
 
 
+def _set_table_zero_cell_margins(table) -> None:
+    """Set every table-level cell margin to zero (images touch)."""
+    tblPr = table._tbl.tblPr
+    cell_mar = OxmlElement("w:tblCellMar")
+    for edge in ("top", "left", "bottom", "right"):
+        node = OxmlElement(f"w:{edge}")
+        node.set(qn("w:w"), "0")
+        node.set(qn("w:type"), "dxa")
+        cell_mar.append(node)
+    tblPr.append(cell_mar)
+
+
 # ---------------------------------------------------------------------------
 # Screenshot table
 # ---------------------------------------------------------------------------
 
 def _add_image_table(cell, paths: list[str], usable_width_in: float) -> None:
-    """Append a nested 3-column image grid to *cell*."""
+    """Append a nested 3-column image grid to *cell*.
+
+    Images fill their cell edge-to-edge: the table has no borders, zero
+    cell margins and fixed column widths of one third of the usable
+    width.  Every image is re-encoded to JPEG first (smaller document,
+    and it also rescues JPEGs python-docx cannot parse directly).
+    """
     columns = _SCREENSHOT_COLUMNS
     rows = math.ceil(len(paths) / columns)
     table = cell.add_table(rows=rows, cols=columns)
     _set_table_no_borders(table)
-    max_width_in = max(usable_width_in / columns - _SCREENSHOT_CELL_PADDING_IN, 0.1)
+    _set_table_zero_cell_margins(table)
+    table.autofit = False
+
+    column_width_in = usable_width_in / columns
+    for column in table.columns:
+        column.width = Inches(column_width_in)
+    for table_cell in table._cells:
+        table_cell.width = Inches(column_width_in)
 
     for index, raw_path in enumerate(paths):
         row_idx, col_idx = divmod(index, columns)
@@ -197,23 +223,18 @@ def _add_image_table(cell, paths: list[str], usable_width_in: float) -> None:
             if not path.is_file():
                 continue
             with Image.open(path) as image:
-                pixel_width = image.size[0]
-            width_in = min(pixel_width / _PX_PER_INCH, max_width_in)
-            run = img_cell.paragraphs[0].add_run()
-            try:
-                run.add_picture(str(path), width=Inches(width_in))
-            except Exception:
-                # python-docx's JPEG reader rejects some otherwise valid
-                # files (e.g. a COM segment before the JFIF APP0 marker).
-                # Re-encode through Pillow so every readable screenshot
-                # still embeds instead of being silently dropped.
-                with Image.open(path) as image:
-                    buffer = io.BytesIO()
-                    image.convert("RGB").save(
-                        buffer, format="JPEG", quality=95,
-                    )
-                buffer.seek(0)
-                run.add_picture(buffer, width=Inches(width_in))
+                buffer = io.BytesIO()
+                image.convert("RGB").save(
+                    buffer, format="JPEG", quality=_JPEG_QUALITY,
+                )
+            buffer.seek(0)
+            paragraph = img_cell.paragraphs[0]
+            fmt = paragraph.paragraph_format
+            fmt.space_before = Pt(0)
+            fmt.space_after = Pt(0)
+            paragraph.add_run().add_picture(
+                buffer, width=Inches(column_width_in),
+            )
         except Exception:
             # A missing/unreadable screenshot is skipped, mirroring the
             # render layer's "stale reference is not an error" policy.
@@ -221,6 +242,26 @@ def _add_image_table(cell, paths: list[str], usable_width_in: float) -> None:
 
     for row in table.rows:
         _set_row_cant_split(row)
+
+
+def _add_recording_spacer(doc) -> None:
+    """Add a 6 pt spacer paragraph so Word keeps recording blocks apart."""
+    paragraph = doc.add_paragraph()
+    fmt = paragraph.paragraph_format
+    fmt.space_before = Pt(0)
+    fmt.space_after = Pt(0)
+    fmt.line_spacing = Pt(_RECORDING_SPACER_PT)
+    run = paragraph.add_run("")
+    run.font.size = Pt(_RECORDING_SPACER_PT)
+
+    # The paragraph mark itself must be 6 pt too, otherwise the empty
+    # paragraph still occupies a full 10 pt line.
+    pPr = paragraph._p.get_or_add_pPr()
+    rPr = OxmlElement("w:rPr")
+    sz = OxmlElement("w:sz")
+    sz.set(qn("w:val"), str(_RECORDING_SPACER_PT * 2))
+    rPr.append(sz)
+    pPr.append(rPr)
 
 
 # ---------------------------------------------------------------------------
@@ -280,19 +321,33 @@ def _add_recording(
         gap_run = add_paragraph().add_run("")
         gap_run.font.size = Pt(_GAP_FONT_SIZE_PT)
 
-    for line in resolved_rec.lines:
-        paragraph = add_paragraph()
-        for elem in line.elements:
-            if elem.kind == "screenshot":
-                continue
-            run = paragraph.add_run(elem.text)
-            _apply_run_style(run, elem.style)
-
     paths = _screenshot_paths(resolved_rec, screenshot_map)
-    if paths:
-        _add_image_table(cell, paths, usable_width_in)
-        # Word requires a paragraph after a table at the end of a cell;
-        # this is the one paragraph excluded from keep_with_next.
+    cursor = 0
+    for line in resolved_rec.lines:
+        segments = _split_screenshot_segments(line)
+        if not segments:
+            # Preserve blank layout lines as blank paragraphs.
+            add_paragraph()
+            continue
+        for kind, payload in segments:
+            if kind == "screenshot":
+                try:
+                    count = int(payload.content)
+                except (TypeError, ValueError):
+                    count = 0
+                chunk = paths[cursor:cursor + count]
+                cursor += count
+                if chunk:
+                    _add_image_table(cell, chunk, usable_width_in)
+                continue
+            paragraph = add_paragraph()
+            for elem in payload.elements:
+                run = paragraph.add_run(elem.text)
+                _apply_run_style(run, elem.style)
+
+    # Word requires a paragraph after a table at the end of a cell;
+    # this is the one paragraph excluded from keep_with_next.
+    if cell.tables:
         cell.add_paragraph()
 
     # Keep every paragraph but the trailing empty one with the next one.
@@ -355,7 +410,9 @@ def export_layout_docx(
     screenshot_paths_by_recording:
         Mapping of ``recording.source_path`` -> list of screenshot file
         paths.  When a recording is absent from the mapping, its
-        ``recording.screenshot_paths`` fallback is used.
+        ``recording.screenshot_paths`` fallback is used.  Only as many
+        screenshots as the layout's ``[Screenshot:N]`` tokens request are
+        embedded (consumed in order); extras on disk are ignored.
 
     Returns
     -------
@@ -421,6 +478,10 @@ def export_layout_docx(
                 screenshot_map=screenshot_map,
                 usable_width_in=usable_width_in,
             )
+            # Gap between recordings (never after the last one: the
+            # show separator paragraph follows).
+            if rec_index < len(section.recordings) - 1:
+                _add_recording_spacer(doc)
 
     # --- Save via temp file (atomic) ---
     try:

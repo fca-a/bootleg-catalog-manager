@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Callable
 
 from bootleg_catalog.core.settings_service import load_settings
@@ -159,6 +160,16 @@ def _resolve_trade_status(rec: ExportRecording) -> str | None:
     return status
 
 
+def _resolve_parts(rec: ExportRecording) -> str:
+    """Resolve Parts to the basenames of every part, in order."""
+    return ", ".join(Path(path).name for path in rec.parts) if rec.parts else ""
+
+
+def _resolve_parts_count(rec: ExportRecording) -> str:
+    """Resolve Parts Count to the number of parts as a string."""
+    return str(len(rec.parts)) if rec.parts else "0"
+
+
 # ---------------------------------------------------------------------------
 # Field definitions
 # ---------------------------------------------------------------------------
@@ -283,6 +294,14 @@ ARCHIVAL_FIELDS: dict[str, ArchivalFieldSpec] = {
     "Trade Status Date": ArchivalFieldSpec(
         name="Trade Status Date", display_name="Trade Status Date",
         resolver=lambda r: r.trade_status_date,
+    ),
+    "Parts": ArchivalFieldSpec(
+        name="Parts", display_name="Parts",
+        resolver=_resolve_parts,
+    ),
+    "Parts Count": ArchivalFieldSpec(
+        name="Parts Count", display_name="Parts Count",
+        resolver=_resolve_parts_count,
     ),
 }
 

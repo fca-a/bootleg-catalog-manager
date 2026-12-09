@@ -153,17 +153,17 @@ class TestTechnicalFieldResolution:
 # ---------------------------------------------------------------------------
 
 class TestArchivalFields:
-    """All 17 archival fields must be registered correctly."""
+    """All 19 archival fields must be registered correctly."""
 
     EXPECTED = [
         "Title", "Year", "Date", "Venue", "Location", "Country",
         "Tour", "Show", "Cast", "Generation", "Audio Source",
         "Video Source", "Master", "Notes", "Description",
-        "Trade Status", "Trade Status Date",
+        "Trade Status", "Trade Status Date", "Parts", "Parts Count",
     ]
 
     def test_count(self) -> None:
-        assert len(ARCHIVAL_FIELDS) == 17
+        assert len(ARCHIVAL_FIELDS) == 19
 
     def test_all_expected_present(self) -> None:
         for name in self.EXPECTED:
@@ -257,9 +257,33 @@ class TestArchivalFieldResolution:
     def test_description(self) -> None:
         assert ARCHIVAL_FIELDS["Description"].resolver(self._rec()) == "Test description"
 
+    def test_parts_field_joins_basenames(self) -> None:
+        rec = ExportRecording(
+            source_path="C:/a/part1.mp4",
+            parts=("C:/a/part1.mp4", "C:/b/part2.mp4", "C:/c/part3.mp4"),
+        )
+        assert ARCHIVAL_FIELDS["Parts"].resolver(rec) == (
+            "part1.mp4, part2.mp4, part3.mp4"
+        )
+
+    def test_parts_count_field(self) -> None:
+        three = ExportRecording(
+            source_path="C:/a/part1.mp4",
+            parts=("C:/a/part1.mp4", "C:/b/part2.mp4", "C:/c/part3.mp4"),
+        )
+        assert ARCHIVAL_FIELDS["Parts Count"].resolver(three) == "3"
+
+        single = ExportRecording(source_path="C:/a/solo.mp4")
+        assert ARCHIVAL_FIELDS["Parts Count"].resolver(single) == "1"
+
     def test_none_values_return_none(self) -> None:
         rec = ExportRecording(source_path="/x.mkv")
+        # Parts/Parts Count always have a value (a recording has at
+        # least one part), so they are exempt from the None contract.
+        non_none = {"Parts", "Parts Count"}
         for name, spec in ARCHIVAL_FIELDS.items():
+            if name in non_none:
+                continue
             result = spec.resolver(rec)
             assert result is None, f"{name} should be None for empty recording"
 
@@ -457,8 +481,8 @@ class TestUnifiedLookup:
     """get_field_spec and helpers work across all categories."""
 
     def test_total_field_count(self) -> None:
-        # 11 technical + 17 archival + 3 suggestion = 31
-        assert len(ALL_FIELDS) == 31
+        # 11 technical + 19 archival + 3 suggestion = 33
+        assert len(ALL_FIELDS) == 33
 
     def test_get_technical(self) -> None:
         spec = get_field_spec("Duration")
@@ -507,7 +531,7 @@ class TestUnifiedLookup:
 
     def test_all_field_names(self) -> None:
         names = all_field_names()
-        assert len(names) == 31
+        assert len(names) == 33
         assert "Duration" in names
         assert "Show" in names
         assert "Cast" in names

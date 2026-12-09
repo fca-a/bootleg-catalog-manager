@@ -11,7 +11,7 @@ a = Analysis(
     ["src/bootleg_catalog/app/main.py"],
     pathex=["src"],
     binaries=[],
-    datas=[],
+    datas=[('src/bootleg_catalog/i18n/*.qm', 'bootleg_catalog/i18n')],
     hiddenimports=[
         # fpdf2's fpdf/sign.py does `from unittest.mock import patch` at
         # module level (reached from `from fpdf import FPDF` during PDF

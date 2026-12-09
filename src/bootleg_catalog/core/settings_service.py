@@ -130,6 +130,8 @@ class AppSettings:
     # Connector word in "Not For Trade {nft_until_text} {date}" for NFT
     # recordings with an expiry date.  Empty falls back to "until".
     nft_until_text: str = "until"
+    # UI language: "en" (source, default) or "es" (Spanish).
+    language: str = "en"
 
     # Explicit __eq__ so mutable default_factory lists are compared by value.
     def __eq__(self, other: object) -> bool:
@@ -144,6 +146,7 @@ class AppSettings:
             and self.quality_suggestions == other.quality_suggestions
             and self.trade_status_suggestions == other.trade_status_suggestions
             and self.nft_until_text == other.nft_until_text
+            and self.language == other.language
         )
 
     def to_dict(self) -> dict:
@@ -152,6 +155,7 @@ class AppSettings:
             "ffprobe_path": self.ffprobe_path,
             "theme": self.theme,
             "nft_until_text": self.nft_until_text,
+            "language": self.language,
             "suggestion_lists": {
                 "type": list(self.type_suggestions),
                 "source": list(self.source_suggestions),
@@ -192,11 +196,17 @@ class AppSettings:
         if not nft_until_text:
             nft_until_text = "until"
 
+        # Unknown languages fall back to English (the source language).
+        language = data.get("language", "en")
+        if language not in ("en", "es"):
+            language = "en"
+
         return cls(
             ffmpeg_path=data.get("ffmpeg_path", ""),
             ffprobe_path=data.get("ffprobe_path", ""),
             theme=theme,
             nft_until_text=nft_until_text,
+            language=language,
             type_suggestions=type_suggestions if type_suggestions is not None else list(DEFAULT_TYPE_SUGGESTIONS),
             source_suggestions=source_suggestions if source_suggestions is not None else list(DEFAULT_SOURCE_SUGGESTIONS),
             quality_suggestions=quality_suggestions if quality_suggestions is not None else list(DEFAULT_QUALITY_SUGGESTIONS),

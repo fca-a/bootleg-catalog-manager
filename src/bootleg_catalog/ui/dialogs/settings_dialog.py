@@ -1,4 +1,4 @@
-"""Settings dialog for configuring FFmpeg/FFprobe paths and suggestion lists."""
+"""Settings dialog for configuring language, FFmpeg paths, and suggestions."""
 
 from __future__ import annotations
 
@@ -30,8 +30,9 @@ class SettingsDialog(QDialog):
 
     def __init__(self, settings: AppSettings, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Settings")
+        self.setWindowTitle(self.tr("Settings"))
         self.setMinimumWidth(520)
+        self._language_at_open = settings.language
 
         self._settings = AppSettings(
             ffmpeg_path=settings.ffmpeg_path,
@@ -41,41 +42,58 @@ class SettingsDialog(QDialog):
             source_suggestions=list(settings.source_suggestions),
             quality_suggestions=list(settings.quality_suggestions),
             nft_until_text=settings.nft_until_text,
+            language=settings.language,
         )
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
+        # --- Language ---
+        layout.addWidget(QLabel(self.tr("Language:")))
+        self._language_combo = QComboBox(self)
+        self._language_combo.addItem(self.tr("English"), "en")
+        self._language_combo.addItem(self.tr("Español"), "es")
+        current_language = self._language_combo.findData(
+            self._settings.language,
+        )
+        if current_language >= 0:
+            self._language_combo.setCurrentIndex(current_language)
+        layout.addWidget(self._language_combo)
+
         # --- Theme ---
-        layout.addWidget(QLabel("Theme:"))
+        layout.addWidget(QLabel(self.tr("Theme:")))
         self._theme_combo = QComboBox(self)
-        self._theme_combo.addItem("White", "white")
-        self._theme_combo.addItem("Modern", "modern")
-        self._theme_combo.addItem("Dark", "dark")
+        self._theme_combo.addItem(self.tr("White"), "white")
+        self._theme_combo.addItem(self.tr("Modern"), "modern")
+        self._theme_combo.addItem(self.tr("Dark"), "dark")
         current_theme = self._theme_combo.findData(self._settings.theme)
         if current_theme >= 0:
             self._theme_combo.setCurrentIndex(current_theme)
         layout.addWidget(self._theme_combo)
 
         # --- FFmpeg ---
-        layout.addWidget(QLabel("FFmpeg executable path (optional):"))
+        layout.addWidget(QLabel(self.tr("FFmpeg executable path (optional):")))
         ffmpeg_row = QHBoxLayout()
         self._ffmpeg_edit = QLineEdit(self._settings.ffmpeg_path)
-        self._ffmpeg_edit.setPlaceholderText("Leave empty to use system PATH")
+        self._ffmpeg_edit.setPlaceholderText(
+            self.tr("Leave empty to use system PATH"),
+        )
         ffmpeg_row.addWidget(self._ffmpeg_edit, stretch=1)
-        ffmpeg_browse = QPushButton("Browse...")
+        ffmpeg_browse = QPushButton(self.tr("Browse..."))
         ffmpeg_browse.clicked.connect(self._browse_ffmpeg)
         ffmpeg_row.addWidget(ffmpeg_browse)
         layout.addLayout(ffmpeg_row)
 
         # --- FFprobe ---
-        layout.addWidget(QLabel("FFprobe executable path (optional):"))
+        layout.addWidget(QLabel(self.tr("FFprobe executable path (optional):")))
         ffprobe_row = QHBoxLayout()
         self._ffprobe_edit = QLineEdit(self._settings.ffprobe_path)
-        self._ffprobe_edit.setPlaceholderText("Leave empty to use system PATH")
+        self._ffprobe_edit.setPlaceholderText(
+            self.tr("Leave empty to use system PATH"),
+        )
         ffprobe_row.addWidget(self._ffprobe_edit, stretch=1)
-        ffprobe_browse = QPushButton("Browse...")
+        ffprobe_browse = QPushButton(self.tr("Browse..."))
         ffprobe_browse.clicked.connect(self._browse_ffprobe)
         ffprobe_row.addWidget(ffprobe_browse)
         layout.addLayout(ffprobe_row)
@@ -83,21 +101,27 @@ class SettingsDialog(QDialog):
         # --- Suggestion lists ---
         layout.addWidget(
             QLabel(
-                "Suggestion lists (autocomplete only - free text is always allowed):",
+                self.tr(
+                    "Suggestion lists (autocomplete only - free text is "
+                    "always allowed):",
+                ),
             ),
         )
         self._type_list, self._type_edit = self._build_suggestion_section(
-            layout, "Type suggestions:", self._settings.type_suggestions,
+            layout, self.tr("Type suggestions:"),
+            self._settings.type_suggestions,
         )
         self._source_list, self._source_edit = self._build_suggestion_section(
-            layout, "Source suggestions:", self._settings.source_suggestions,
+            layout, self.tr("Source suggestions:"),
+            self._settings.source_suggestions,
         )
         self._quality_list, self._quality_edit = self._build_suggestion_section(
-            layout, "Quality suggestions:", self._settings.quality_suggestions,
+            layout, self.tr("Quality suggestions:"),
+            self._settings.quality_suggestions,
         )
 
         # --- NFT expiry wording ---
-        layout.addWidget(QLabel("NFT 'until' text:"))
+        layout.addWidget(QLabel(self.tr("NFT 'until' text:")))
         self._nft_until_edit = QLineEdit(self._settings.nft_until_text)
         self._nft_until_edit.setPlaceholderText("until")
         layout.addWidget(self._nft_until_edit)
@@ -105,10 +129,10 @@ class SettingsDialog(QDialog):
         # --- Buttons ---
         btn_row = QHBoxLayout()
         btn_row.addStretch()
-        cancel_btn = QPushButton("Cancel")
+        cancel_btn = QPushButton(self.tr("Cancel"))
         cancel_btn.clicked.connect(self.reject)
         btn_row.addWidget(cancel_btn)
-        save_btn = QPushButton("Save")
+        save_btn = QPushButton(self.tr("Save"))
         save_btn.setObjectName("saveButton")
         save_btn.setDefault(True)
         save_btn.clicked.connect(self._on_save)
@@ -129,7 +153,7 @@ class SettingsDialog(QDialog):
 
     def _browse_ffmpeg(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select FFmpeg Executable", "",
+            self, self.tr("Select FFmpeg Executable"), "",
             "Executables (*.exe);;All files (*.*)",
         )
         if path:
@@ -137,7 +161,7 @@ class SettingsDialog(QDialog):
 
     def _browse_ffprobe(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select FFprobe Executable", "",
+            self, self.tr("Select FFprobe Executable"), "",
             "Executables (*.exe);;All files (*.*)",
         )
         if path:
@@ -151,15 +175,19 @@ class SettingsDialog(QDialog):
         if ffmpeg and not Path(ffmpeg).is_file():
             QMessageBox.warning(
                 self,
-                "Invalid Path",
-                f"FFmpeg executable not found:\n{ffmpeg}",
+                self.tr("Invalid Path"),
+                self.tr("FFmpeg executable not found:\n%1").replace(
+                    "%1", ffmpeg,
+                ),
             )
             return
         if ffprobe and not Path(ffprobe).is_file():
             QMessageBox.warning(
                 self,
-                "Invalid Path",
-                f"FFprobe executable not found:\n{ffprobe}",
+                self.tr("Invalid Path"),
+                self.tr("FFprobe executable not found:\n%1").replace(
+                    "%1", ffprobe,
+                ),
             )
             return
 
@@ -172,7 +200,18 @@ class SettingsDialog(QDialog):
         self._settings.nft_until_text = (
             self._nft_until_edit.text().strip() or "until"
         )
+        self._settings.language = self._language_combo.currentData() or "en"
+        language_changed = self._settings.language != self._language_at_open
         self.accept()
+        if language_changed:
+            # Restart-only switch: no dynamic retranslation in this build.
+            QMessageBox.information(
+                self,
+                self.tr("Language changed"),
+                self.tr(
+                    "Restart the application to apply the new language.",
+                ),
+            )
 
     # ------------------------------------------------------------------
     # Suggestion sections
@@ -193,17 +232,17 @@ class SettingsDialog(QDialog):
 
         row = QHBoxLayout()
         edit = QLineEdit()
-        edit.setPlaceholderText("New value...")
+        edit.setPlaceholderText(self.tr("New value..."))
         edit.returnPressed.connect(
             lambda: self._add_suggestion(list_widget, edit),
         )
         row.addWidget(edit, stretch=1)
-        add_btn = QPushButton("Add")
+        add_btn = QPushButton(self.tr("Add"))
         add_btn.clicked.connect(
             lambda: self._add_suggestion(list_widget, edit),
         )
         row.addWidget(add_btn)
-        remove_btn = QPushButton("Remove")
+        remove_btn = QPushButton(self.tr("Remove"))
         remove_btn.clicked.connect(lambda: self._remove_suggestion(list_widget))
         row.addWidget(remove_btn)
         layout.addLayout(row)

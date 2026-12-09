@@ -28,6 +28,10 @@ def main(argv: list[str] | None = None) -> int:
     logger = get_logger()
     args = sys.argv if argv is None else argv
     app = BootlegCatalogApplication(args)
+    # Saved UI language — installed before any window is constructed.
+    # The switch is restart-only: no dynamic retranslation.
+    from bootleg_catalog.i18n.translator import install_translator
+    install_translator(app, load_settings().language)
     # Saved theme — applied before any window (startup dialogs included).
     apply_theme(app, load_settings().theme)
 

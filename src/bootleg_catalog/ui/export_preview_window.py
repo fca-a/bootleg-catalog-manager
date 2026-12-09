@@ -112,7 +112,7 @@ class AddMediaSourceDialog(QDialog):
         super().__init__(parent)
         self._kind = kind
         self._choice: str | None = None
-        self.setWindowTitle(f"Add {kind} recording")
+        self.setWindowTitle(self.tr("Add %1 recording").replace("%1", kind))
 
         layout = QVBoxLayout(self)
         layout.addWidget(
@@ -217,29 +217,29 @@ class ExportPreviewWindow(QMainWindow):
         # --- Toolbar ---
         toolbar = QHBoxLayout()
 
-        self._add_btn = QPushButton("+ Add Video Recording\u2026")
+        self._add_btn = QPushButton(self.tr("+ Add Video Recording\u2026"))
         self._add_btn.clicked.connect(self._on_add_video_recording)
         toolbar.addWidget(self._add_btn)
 
-        self._add_audio_btn = QPushButton("+ Add Audio Recording\u2026")
+        self._add_audio_btn = QPushButton(self.tr("+ Add Audio Recording\u2026"))
         self._add_audio_btn.clicked.connect(self._on_add_audio_recording)
         toolbar.addWidget(self._add_audio_btn)
 
-        self._add_folder_btn = QPushButton("+ Add from Folder\u2026")
+        self._add_folder_btn = QPushButton(self.tr("+ Add from Folder\u2026"))
         self._add_folder_btn.clicked.connect(self._on_add_from_folder)
         toolbar.addWidget(self._add_folder_btn)
 
-        self._edit_layout_btn = QPushButton("Edit Layout\u2026")
+        self._edit_layout_btn = QPushButton(self.tr("Edit Layout\u2026"))
         self._edit_layout_btn.clicked.connect(self.edit_layout_requested)
         self._edit_layout_btn.clicked.connect(self._on_edit_layout)
         toolbar.addWidget(self._edit_layout_btn)
 
-        self._edit_btn = QPushButton("Edit Recording\u2026")
+        self._edit_btn = QPushButton(self.tr("Edit Recording\u2026"))
         self._edit_btn.clicked.connect(self._on_edit_selected)
         self._edit_btn.setEnabled(False)
         toolbar.addWidget(self._edit_btn)
 
-        self._remove_btn = QPushButton("Remove Recording")
+        self._remove_btn = QPushButton(self.tr("Remove Recording"))
         self._remove_btn.clicked.connect(self._on_remove_selected)
         # _on_remove_selected only runs while the table has
         # focus (so Delete/Backspace never fire mid-edit elsewhere), so
@@ -250,22 +250,22 @@ class ExportPreviewWindow(QMainWindow):
 
         # Manual screenshot attachment; selection-driven like
         # Edit/Remove.
-        self._screenshots_btn = QPushButton("Screenshots\u2026")
+        self._screenshots_btn = QPushButton(self.tr("Screenshots\u2026"))
         self._screenshots_btn.clicked.connect(self._on_manage_screenshots)
         self._screenshots_btn.setEnabled(False)
         toolbar.addWidget(self._screenshots_btn)
 
         toolbar.addStretch()
 
-        self._export_pdf_btn = QPushButton("Export PDF\u2026")
+        self._export_pdf_btn = QPushButton(self.tr("Export PDF\u2026"))
         self._export_pdf_btn.clicked.connect(self._on_export_pdf)
         toolbar.addWidget(self._export_pdf_btn)
 
-        self._export_xlsx_btn = QPushButton("Export XLSX\u2026")
+        self._export_xlsx_btn = QPushButton(self.tr("Export XLSX\u2026"))
         self._export_xlsx_btn.clicked.connect(self._on_export_xlsx)
         toolbar.addWidget(self._export_xlsx_btn)
 
-        self._close_btn = QPushButton("Close")
+        self._close_btn = QPushButton(self.tr("Close"))
         self._close_btn.clicked.connect(self.close)
         toolbar.addWidget(self._close_btn)
 
@@ -322,39 +322,39 @@ class ExportPreviewWindow(QMainWindow):
     # -- Menus --------------------------------------------------------------
 
     def _build_menus(self) -> None:
-        file_menu = self.menuBar().addMenu("File")
+        file_menu = self.menuBar().addMenu(self.tr("File"))
         file_menu.addAction(
-            self._action("New", self._on_new, QKeySequence.StandardKey.New),
+            self._action(self.tr("New"), self._on_new, QKeySequence.StandardKey.New),
         )
         file_menu.addAction(
-            self._action("Open\u2026", self._on_open, QKeySequence.StandardKey.Open),
+            self._action(self.tr("Open\u2026"), self._on_open, QKeySequence.StandardKey.Open),
         )
         file_menu.addAction(
-            self._action("Save", self._on_save, QKeySequence.StandardKey.Save),
+            self._action(self.tr("Save"), self._on_save, QKeySequence.StandardKey.Save),
         )
         file_menu.addAction(
             self._action(
-                "Save As\u2026", self._on_save_as, QKeySequence.StandardKey.SaveAs,
+                self.tr("Save As\u2026"), self._on_save_as, QKeySequence.StandardKey.SaveAs,
             ),
         )
         file_menu.addSeparator()
         file_menu.addAction(
-            self._action("Settings\u2026", self._on_settings),
+            self._action(self.tr("Settings\u2026"), self._on_settings),
         )
         file_menu.addAction(
-            self._action("Exit", self.close, QKeySequence.StandardKey.Quit),
+            self._action(self.tr("Exit"), self.close, QKeySequence.StandardKey.Quit),
         )
 
-        view_menu = self.menuBar().addMenu("View")
-        self._theme_menu = view_menu.addMenu("Theme")
+        view_menu = self.menuBar().addMenu(self.tr("View"))
+        self._theme_menu = view_menu.addMenu(self.tr("Theme"))
         self._theme_menu.setObjectName("themeMenu")
         self._theme_group = QActionGroup(self)
         self._theme_group.setExclusive(True)
         self._theme_actions: dict[str, QAction] = {}
         for name, label in (
-            ("white", "White"),
-            ("modern", "Modern"),
-            ("dark", "Dark"),
+            ("white", self.tr("White")),
+            ("modern", self.tr("Modern")),
+            ("dark", self.tr("Dark")),
         ):
             action = QAction(label, self)
             action.setCheckable(True)
@@ -367,11 +367,11 @@ class ExportPreviewWindow(QMainWindow):
             self._theme_actions[name] = action
         self._sync_theme_actions(current_theme(QApplication.instance()))
 
-        help_menu = self.menuBar().addMenu("Help")
-        help_menu.addAction(self._action("About", self._on_about))
+        help_menu = self.menuBar().addMenu(self.tr("Help"))
+        help_menu.addAction(self._action(self.tr("About"), self._on_about))
         help_menu.addAction(
             self._action(
-                "Generate Debug Report", self._on_generate_debug_report,
+                self.tr("Generate Debug Report"), self._on_generate_debug_report,
             ),
         )
 
@@ -385,8 +385,8 @@ class ExportPreviewWindow(QMainWindow):
     # -- Title / dirty state ------------------------------------------------
 
     def _update_title(self) -> None:
-        name = self._service.display_name or "Untitled"
-        title = f"{name} \u2014 Bootleg Catalog Manager"
+        name = self._service.display_name or self.tr("Untitled")
+        title = f"{name} \u2014 {self.tr('Bootleg Catalog Manager')}"
         if self._service.is_dirty():
             title += " *"
         self.setWindowTitle(title)
@@ -402,7 +402,7 @@ class ExportPreviewWindow(QMainWindow):
             return True
         result = QMessageBox.question(
             self,
-            "Unsaved Changes",
+            self.tr("Unsaved Changes"),
             "This session has unsaved changes. Save before continuing?",
             QMessageBox.StandardButton.Save
             | QMessageBox.StandardButton.Discard
@@ -417,7 +417,7 @@ class ExportPreviewWindow(QMainWindow):
         if self._background_running():
             QMessageBox.information(
                 self,
-                "Please Wait",
+                self.tr("Please Wait"),
                 "An operation is still running. "
                 "Wait for it to finish before closing.",
             )
@@ -471,7 +471,7 @@ class ExportPreviewWindow(QMainWindow):
                 embed_paths=self._manual_screenshot_paths(),
             )
         except SessionStoreError as exc:
-            QMessageBox.warning(self, "Save Error", str(exc))
+            QMessageBox.warning(self, self.tr("Save Error"), str(exc))
             return
         self._update_title()
         RecentSessions().add(self._service.display_name, self._current_path)
@@ -507,7 +507,7 @@ class ExportPreviewWindow(QMainWindow):
         # reference the auto sidecars by path).
         embed_reply = QMessageBox.question(
             self,
-            "Embed Screenshots",
+            self.tr("Embed Screenshots"),
             "Embed all screenshots in the session file?\n\n"
             "Embedding makes the .bootleg self-contained, but the file "
             "can grow significantly if the session has many "
@@ -532,7 +532,7 @@ class ExportPreviewWindow(QMainWindow):
         try:
             self._service.save(path, embed_paths=embed_paths)
         except SessionStoreError as exc:
-            QMessageBox.warning(self, "Save Error", str(exc))
+            QMessageBox.warning(self, self.tr("Save Error"), str(exc))
             return  # _current_path unchanged
         self._current_path = Path(path)
         self._update_title()
@@ -550,7 +550,7 @@ class ExportPreviewWindow(QMainWindow):
         try:
             self._service.load(path)
         except (SessionStoreError, ExportSessionServiceError) as exc:
-            QMessageBox.warning(self, "Open Error", str(exc))
+            QMessageBox.warning(self, self.tr("Open Error"), str(exc))
             return
         self._current_path = Path(path)
         self._refresh()
@@ -601,9 +601,9 @@ class ExportPreviewWindow(QMainWindow):
             Path(path).write_text(report, encoding="utf-8")
         except Exception as exc:
             get_logger().warning("Debug report failed: %s", exc)
-            QMessageBox.warning(self, "Debug Report Error", str(exc))
+            QMessageBox.warning(self, self.tr("Debug Report Error"), str(exc))
             return
-        QMessageBox.information(self, "Debug Report", f"Wrote to:\n{path}")
+        QMessageBox.information(self, self.tr("Debug Report"), f"Wrote to:\n{path}")
 
     def _on_settings(self) -> None:
         """Open the Settings dialog; save on accept (no restart needed).
@@ -728,7 +728,7 @@ class ExportPreviewWindow(QMainWindow):
             text = f"Remove {len(recordings)} recordings?"
         reply = QMessageBox.question(
             self,
-            "Remove Recording",
+            self.tr("Remove Recording"),
             text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -829,7 +829,7 @@ class ExportPreviewWindow(QMainWindow):
         try:
             recording = self._service.probe_audio_recording_from_path(path)
         except ExportSessionServiceError as exc:
-            QMessageBox.warning(self, "Audio Probe Error", str(exc))
+            QMessageBox.warning(self, self.tr("Audio Probe Error"), str(exc))
             return
         self._show_add_dialog(recording)
 
@@ -886,7 +886,7 @@ class ExportPreviewWindow(QMainWindow):
                 # let the error escape the Qt slot.
                 QMessageBox.information(
                     self,
-                    "Already in Session",
+                    self.tr("Already in Session"),
                     "This file is already in the session.",
                 )
         # If rejected, the recording is NOT added.
@@ -895,7 +895,7 @@ class ExportPreviewWindow(QMainWindow):
     def _on_probe_failed(self, message: str) -> None:
         """Probe failed: unlock the UI and show the error."""
         self._set_busy(None)
-        QMessageBox.warning(self, "Probe Error", message)
+        QMessageBox.warning(self, self.tr("Probe Error"), message)
 
     def _on_probe_thread_finished(self) -> None:
         """Release the worker/thread references once the thread stopped."""
@@ -953,7 +953,7 @@ class ExportPreviewWindow(QMainWindow):
         if failed_paths or len(probeds) < 2:
             QMessageBox.warning(
                 self,
-                "Probe Error",
+                self.tr("Probe Error"),
                 "One or both files could not be probed. "
                 "Add them individually to see the specific error.",
             )
@@ -1013,7 +1013,7 @@ class ExportPreviewWindow(QMainWindow):
         except ExportSessionError:
             QMessageBox.information(
                 self,
-                "Already in Session",
+                self.tr("Already in Session"),
                 "This recording is already in the session.",
             )
             return
@@ -1022,7 +1022,7 @@ class ExportPreviewWindow(QMainWindow):
     def _on_multipart_failed(self, message: str) -> None:
         """Catastrophic multipart probe failure: unlock and show the error."""
         self._set_busy(None)
-        QMessageBox.warning(self, "Probe Error", message)
+        QMessageBox.warning(self, self.tr("Probe Error"), message)
 
     def _on_multipart_thread_finished(self) -> None:
         """Release the multipart probe thread/worker references once stopped."""
@@ -1084,14 +1084,14 @@ class ExportPreviewWindow(QMainWindow):
         if not result.video_files:
             QMessageBox.information(
                 self,
-                "Add from Folder",
+                self.tr("Add from Folder"),
                 "No video files found in this rip.",
             )
             return
         total = format_file_size(result.total_size_bytes)
         reply = QMessageBox.question(
             self,
-            "Add from Folder",
+            self.tr("Add from Folder"),
             f"Found {len(result.video_files)} video files "
             f"(total: {total}). Add this rip to the session?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
@@ -1171,7 +1171,7 @@ class ExportPreviewWindow(QMainWindow):
             except ExportSessionError:
                 QMessageBox.information(
                     self,
-                    "Already in Session",
+                    self.tr("Already in Session"),
                     "This rip is already in the session.",
                 )
         self._refresh()
@@ -1186,7 +1186,7 @@ class ExportPreviewWindow(QMainWindow):
     def _on_rip_scan_failed(self, message: str) -> None:
         """Scan failed: unlock the UI and show the error."""
         self._set_busy(None)
-        QMessageBox.warning(self, "Rip Error", message)
+        QMessageBox.warning(self, self.tr("Rip Error"), message)
 
     def _start_batch_probe(self, paths: list[str]) -> None:
         """Probe every scanned file on a worker thread.
@@ -1256,14 +1256,14 @@ class ExportPreviewWindow(QMainWindow):
             ]
             if skipped:
                 lines.append(skip_sentence)
-            QMessageBox.warning(self, "Add from Folder", "\n".join(lines))
+            QMessageBox.warning(self, self.tr("Add from Folder"), "\n".join(lines))
         elif skipped:
-            QMessageBox.information(self, "Add from Folder", skip_sentence)
+            QMessageBox.information(self, self.tr("Add from Folder"), skip_sentence)
 
     def _on_batch_failed(self, message: str) -> None:
         """Catastrophic batch failure: unlock the UI and show the error."""
         self._set_busy(None)
-        QMessageBox.warning(self, "Rip Error", message)
+        QMessageBox.warning(self, self.tr("Rip Error"), message)
 
     def _on_rip_thread_finished(self) -> None:
         """Release the rip scan thread/worker references once stopped."""
@@ -1297,7 +1297,7 @@ class ExportPreviewWindow(QMainWindow):
         filename = Path(source_path).name
         reply = QMessageBox.question(
             self,
-            "Remove Recording",
+            self.tr("Remove Recording"),
             f"Remove {filename} from the export session?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -1329,7 +1329,7 @@ class ExportPreviewWindow(QMainWindow):
         try:
             LayoutManager().save(new_layout)
         except LayoutManagerError as exc:
-            QMessageBox.warning(self, "Layout Save Error", str(exc))
+            QMessageBox.warning(self, self.tr("Layout Save Error"), str(exc))
         self._refresh()
 
     # -- Export PDF flow ---------------------------------------------------
@@ -1361,9 +1361,9 @@ class ExportPreviewWindow(QMainWindow):
             )
         except Exception as exc:
             get_logger().warning("PDF export failed: %s", exc)
-            QMessageBox.warning(self, "PDF Export Error", str(exc))
+            QMessageBox.warning(self, self.tr("PDF Export Error"), str(exc))
             return
-        QMessageBox.information(self, "PDF Export", f"Exported to:\n{path}")
+        QMessageBox.information(self, self.tr("PDF Export"), f"Exported to:\n{path}")
 
     # -- Export XLSX flow --------------------------------------------------
 
@@ -1386,10 +1386,10 @@ class ExportPreviewWindow(QMainWindow):
                 document, path, screenshot_paths_by_recording=screenshots,
             )
             QMessageBox.information(
-                self, "Export Complete", f"XLSX saved to:\n{path}",
+                self, self.tr("Export Complete"), f"XLSX saved to:\n{path}",
             )
         except LayoutXLSXExportError as exc:
-            QMessageBox.warning(self, "Export Error", str(exc))
+            QMessageBox.warning(self, self.tr("Export Error"), str(exc))
 
     # -- Helpers -----------------------------------------------------------
 

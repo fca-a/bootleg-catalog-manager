@@ -33,6 +33,17 @@ class TestAppSettings:
         assert s.ffmpeg_path == ""
         assert s.ffprobe_path == ""
 
+    def test_language_default_and_roundtrip(self) -> None:
+        assert AppSettings().language == "en"
+        d = AppSettings(language="es").to_dict()
+        assert d["language"] == "es"
+        assert AppSettings.from_dict(d).language == "es"
+
+    def test_language_invalid_falls_back_to_en(self) -> None:
+        assert AppSettings.from_dict({}).language == "en"
+        assert AppSettings.from_dict({"language": "pt"}).language == "en"
+        assert AppSettings.from_dict({"language": 5}).language == "en"
+
     def test_to_dict(self) -> None:
         s = AppSettings(ffmpeg_path="/usr/bin/ffmpeg", ffprobe_path="/usr/bin/ffprobe")
         d = s.to_dict()
@@ -583,6 +594,47 @@ class TestSettingsDialog:
         with patch.object(dlg, "accept"):
             dlg._on_save()
         assert dlg.settings.nft_until_text == "until"
+
+    def test_language_combo_has_two_items(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings())
+        assert dlg._language_combo.count() == 2
+        assert [
+            dlg._language_combo.itemText(i) for i in range(2)
+        ] == ["English", "Español"]
+        assert [
+            dlg._language_combo.itemData(i) for i in range(2)
+        ] == ["en", "es"]
+
+    def test_language_combo_preselects_current(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings(language="es"))
+        assert dlg._language_combo.currentData() == "es"
+
+    def test_saving_es_persists_and_shows_restart(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings())
+        dlg._language_combo.setCurrentIndex(
+            dlg._language_combo.findData("es")
+        )
+        with patch.object(dlg, "accept") as mock_accept, patch(
+            "bootleg_catalog.ui.dialogs.settings_dialog.QMessageBox"
+        ) as mock_mb:
+            dlg._on_save()
+        mock_accept.assert_called_once()
+        assert dlg.settings.language == "es"
+        mock_mb.information.assert_called_once()
+        args = mock_mb.information.call_args.args
+        assert args[1] == "Language changed"
+        assert args[2] == (
+            "Restart the application to apply the new language."
+        )
 
 
 # ---------------------------------------------------------------------------

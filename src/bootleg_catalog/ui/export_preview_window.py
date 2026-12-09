@@ -1420,8 +1420,8 @@ class ExportPreviewWindow(QMainWindow):
             self.tr("DOCX export limitations"),
             self.tr(
                 "The DOCX export is a simplified version of the PDF. "
-                "Screenshots and background colors are not included yet. "
-                "Continue?"
+                "Header/footer logos, text colors, and some styling are "
+                "not included yet. Continue?"
             ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,

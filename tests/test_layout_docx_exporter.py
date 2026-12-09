@@ -1,10 +1,11 @@
-"""Tests for the layout-based DOCX exporter (P4a)."""
+"""Tests for the layout-based DOCX exporter (P4a/P4b)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
+from docx.oxml.ns import qn
 
 from bootleg_catalog.core.field_resolver import ResolvedElement, ResolvedLine
 from bootleg_catalog.core.layout_docx_exporter import (
@@ -19,6 +20,7 @@ from bootleg_catalog.models.layout_model import (
     LayoutElement,
     LayoutLine,
     LayoutModel,
+    PageConfig,
     TextSlot,
 )
 from bootleg_catalog.models.resolved_export import (
@@ -98,8 +100,18 @@ def _make_document(
     )
 
 
+def _iter_paragraphs(container):
+    """Yield every paragraph, including paragraphs inside (nested) tables."""
+    for paragraph in container.paragraphs:
+        yield paragraph
+    for table in container.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                yield from _iter_paragraphs(cell)
+
+
 def _all_paragraph_text(doc) -> list[str]:
-    return [p.text for p in doc.paragraphs]
+    return [p.text for p in _iter_paragraphs(doc)]
 
 
 def _header_text(doc) -> str:
@@ -108,6 +120,28 @@ def _header_text(doc) -> str:
 
 def _footer_text(doc) -> str:
     return "\n".join(p.text for p in doc.sections[0].footer.paragraphs)
+
+
+def _make_small_jpeg(path: Path) -> Path:
+    """Create a minimal valid JPEG file for testing."""
+    from PIL import Image
+    img = Image.new("RGB", (64, 48), color=(128, 64, 32))
+    img.save(path, "JPEG")
+    return path
+
+
+def _make_com_segment_jpeg(path: Path) -> Path:
+    """Create a JPEG whose first marker is a COM segment (no JFIF APP0).
+
+    python-docx's own JPEG reader rejects this valid layout, so the
+    exporter must fall back to a Pillow re-encode.
+    """
+    _make_small_jpeg(path)
+    data = path.read_bytes()
+    payload = b"Lavc62.29.101\x00"
+    com = b"\xff\xfe" + (len(payload) + 2).to_bytes(2, "big") + payload
+    path.write_bytes(data[:2] + com + data[2:])
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -182,7 +216,7 @@ class TestLayoutDOCXExport:
 
         bold_run = None
         red_run = None
-        for paragraph in doc.paragraphs:
+        for paragraph in _iter_paragraphs(doc):
             for run in paragraph.runs:
                 if run.text == "Bold Title":
                     bold_run = run
@@ -205,3 +239,86 @@ class TestLayoutDOCXExport:
         out = tmp_path / "abs.docx"
         result = export_layout_docx(_make_document(), out)
         assert result.is_absolute()
+
+    # -- P4b: screenshots, backgrounds, keep-together ----------------------
+
+    def test_images_embedded(self, tmp_path: Path) -> None:
+        """Three screenshots produce three inline images."""
+        images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(3)]
+        rec = _make_resolved_recording(source_path="C:/media/shots.mkv")
+        doc_model = _make_document(recordings=[rec])
+        mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
+        out = tmp_path / "images.docx"
+        export_layout_docx(
+            doc_model, out, screenshot_paths_by_recording=mapping,
+        )
+        import docx
+        doc = docx.Document(out)
+        assert len(doc.inline_shapes) == 3
+
+    def test_com_segment_jpeg_still_embeds(self, tmp_path: Path) -> None:
+        """A JPEG rejected by python-docx is re-encoded and embedded."""
+        image = _make_com_segment_jpeg(tmp_path / "com.jpg")
+        rec = _make_resolved_recording(source_path="C:/media/com.mkv")
+        doc_model = _make_document(recordings=[rec])
+        mapping = {"C:/media/com.mkv": [str(image)]}
+        out = tmp_path / "com.docx"
+        export_layout_docx(
+            doc_model, out, screenshot_paths_by_recording=mapping,
+        )
+        import docx
+        doc = docx.Document(out)
+        assert len(doc.inline_shapes) == 1
+
+    def test_image_table_3_columns(self, tmp_path: Path) -> None:
+        """Five screenshots use ceil(5 / 3) = 2 rows of 3 columns."""
+        images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(5)]
+        rec = _make_resolved_recording(source_path="C:/media/shots.mkv")
+        doc_model = _make_document(recordings=[rec])
+        mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
+        out = tmp_path / "grid.docx"
+        export_layout_docx(
+            doc_model, out, screenshot_paths_by_recording=mapping,
+        )
+        import docx
+        doc = docx.Document(out)
+        nested = doc.tables[0].cell(0, 0).tables[0]
+        assert len(nested.rows) == 2
+        assert len(nested.columns) == 3
+
+    def test_gray_background_applied(self, tmp_path: Path) -> None:
+        """text_background_color becomes a w:shd cell fill."""
+        doc_model = _make_document(
+            page_config=PageConfig(text_background_color="#f3f4f6"),
+        )
+        out = tmp_path / "grey.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        assert 'w:fill="f3f4f6"' in doc._element.xml
+
+    def test_cant_split_on_recording(self, tmp_path: Path) -> None:
+        """The outer recording table row carries w:cantSplit."""
+        doc_model = _make_document()
+        out = tmp_path / "split.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        row = doc.tables[0].rows[0]
+        trPr = row._tr.trPr
+        assert trPr is not None
+        assert trPr.find(qn("w:cantSplit")) is not None
+
+    def test_keep_with_next(self, tmp_path: Path) -> None:
+        """All in-cell paragraphs but the last have keep_with_next set."""
+        doc_model = _make_document()
+        out = tmp_path / "keep.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        paragraphs = list(doc.tables[0].cell(0, 0).paragraphs)
+        assert len(paragraphs) >= 2
+        assert all(
+            p.paragraph_format.keep_with_next is True
+            for p in paragraphs[:-1]
+        )

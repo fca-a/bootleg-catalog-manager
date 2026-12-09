@@ -2,12 +2,16 @@
 
 Consumes a :class:`ResolvedExportDocument` and produces a Word ``.docx``
 file with the document title, per-show headers, styled body paragraphs,
-optional page header/footer text, and page breaks between shows.
+optional page header/footer text, embedded screenshots, and the same
+grey background bands the PDF uses.
 
-This first version is intentionally a **simplified** rendition of the
-PDF: it carries text and per-run styling only.  Screenshots and the grey
-background bands are not included yet (P4b).  The UI warns the user
-before invoking this exporter for that reason.
+Screenshots are laid out in a nested 3-column table inside a per-recording
+outer table.  The outer row and every nested row carry ``cantSplit`` and
+every paragraph in the recording block (except the trailing empty one)
+carries ``keep_with_next`` so Word keeps a recording together on one page.
+
+Shows flow continuously: a separator paragraph is emitted between shows,
+never a forced page break.
 
 Public API
 ----------
@@ -16,13 +20,18 @@ Public API
 
 from __future__ import annotations
 
+import io
+import math
 import os
 import re
 import tempfile
 from pathlib import Path
 
 from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
+from PIL import Image
 
 from bootleg_catalog.models.resolved_export import ResolvedExportDocument
 
@@ -32,15 +41,22 @@ class LayoutDOCXExportError(Exception):
 
 
 _MM_PER_INCH = 25.4
+_PX_PER_INCH = 96.0
 _DEFAULT_FONT = "Segoe UI"
 _BODY_FONT_SIZE_PT = 10
 _SECTION_HEADER_SIZE_PT = 13
 _FONT_FILE_SUFFIXES = {".ttf", ".otf", ".ttc"}
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_SCREENSHOT_COLUMNS = 3
+# ~4 px top/bottom and ~8 px left/right at 96 DPI (1 px = 15 twips).
+_CELL_MARGIN_VERTICAL_TWIPS = 60
+_CELL_MARGIN_HORIZONTAL_TWIPS = 120
+_SCREENSHOT_CELL_PADDING_IN = 0.08
+_GAP_FONT_SIZE_PT = 4
 
 
 # ---------------------------------------------------------------------------
-# Helpers
+# Validation / font helpers
 # ---------------------------------------------------------------------------
 
 def _validate_destination(path: Path) -> None:
@@ -108,6 +124,217 @@ def _apply_run_style(run, style) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Table / cell XML helpers
+# ---------------------------------------------------------------------------
+
+def _set_cell_shading(cell, hex_color: str) -> None:
+    """Fill a table cell with *hex_color* (the only exposure python-docx has)."""
+    tcPr = cell._tc.get_or_add_tcPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), hex_color.lstrip("#"))
+    tcPr.append(shd)
+
+
+def _set_row_cant_split(row) -> None:
+    """Prevent Word from splitting this table row across pages."""
+    trPr = row._tr.get_or_add_trPr()
+    trPr.append(OxmlElement("w:cantSplit"))
+
+
+def _set_cell_margins(
+    cell,
+    top: int = _CELL_MARGIN_VERTICAL_TWIPS,
+    bottom: int = _CELL_MARGIN_VERTICAL_TWIPS,
+    left: int = _CELL_MARGIN_HORIZONTAL_TWIPS,
+    right: int = _CELL_MARGIN_HORIZONTAL_TWIPS,
+) -> None:
+    tcPr = cell._tc.get_or_add_tcPr()
+    tcMar = OxmlElement("w:tcMar")
+    for tag, value in (
+        ("w:top", top),
+        ("w:left", left),
+        ("w:bottom", bottom),
+        ("w:right", right),
+    ):
+        node = OxmlElement(tag)
+        node.set(qn("w:w"), str(value))
+        node.set(qn("w:type"), "dxa")
+        tcMar.append(node)
+    tcPr.append(tcMar)
+
+
+def _set_table_no_borders(table) -> None:
+    """Remove all table borders so only cell shading is visible."""
+    tblPr = table._tbl.tblPr
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        node = OxmlElement(f"w:{edge}")
+        node.set(qn("w:val"), "nil")
+        borders.append(node)
+    tblPr.append(borders)
+
+
+# ---------------------------------------------------------------------------
+# Screenshot table
+# ---------------------------------------------------------------------------
+
+def _add_image_table(cell, paths: list[str], usable_width_in: float) -> None:
+    """Append a nested 3-column image grid to *cell*."""
+    columns = _SCREENSHOT_COLUMNS
+    rows = math.ceil(len(paths) / columns)
+    table = cell.add_table(rows=rows, cols=columns)
+    _set_table_no_borders(table)
+    max_width_in = max(usable_width_in / columns - _SCREENSHOT_CELL_PADDING_IN, 0.1)
+
+    for index, raw_path in enumerate(paths):
+        row_idx, col_idx = divmod(index, columns)
+        img_cell = table.cell(row_idx, col_idx)
+        _set_cell_margins(img_cell, top=0, bottom=0, left=0, right=0)
+        try:
+            path = Path(raw_path)
+            if not path.is_file():
+                continue
+            with Image.open(path) as image:
+                pixel_width = image.size[0]
+            width_in = min(pixel_width / _PX_PER_INCH, max_width_in)
+            run = img_cell.paragraphs[0].add_run()
+            try:
+                run.add_picture(str(path), width=Inches(width_in))
+            except Exception:
+                # python-docx's JPEG reader rejects some otherwise valid
+                # files (e.g. a COM segment before the JFIF APP0 marker).
+                # Re-encode through Pillow so every readable screenshot
+                # still embeds instead of being silently dropped.
+                with Image.open(path) as image:
+                    buffer = io.BytesIO()
+                    image.convert("RGB").save(
+                        buffer, format="JPEG", quality=95,
+                    )
+                buffer.seek(0)
+                run.add_picture(buffer, width=Inches(width_in))
+        except Exception:
+            # A missing/unreadable screenshot is skipped, mirroring the
+            # render layer's "stale reference is not an error" policy.
+            continue
+
+    for row in table.rows:
+        _set_row_cant_split(row)
+
+
+# ---------------------------------------------------------------------------
+# Recording rendering
+# ---------------------------------------------------------------------------
+
+def _screenshot_paths(resolved_rec, screenshot_map: dict[str, list[str]]) -> list[str]:
+    source_path = resolved_rec.recording.source_path
+    if source_path in screenshot_map:
+        return list(screenshot_map[source_path])
+    return list(getattr(resolved_rec.recording, "screenshot_paths", []) or [])
+
+
+def _add_recording(
+    doc,
+    section,
+    resolved_rec,
+    *,
+    include_header: bool,
+    page_config,
+    screenshot_map: dict[str, list[str]],
+    usable_width_in: float,
+) -> None:
+    """Render one recording as a single keep-together outer table."""
+    table = doc.add_table(rows=1, cols=1)
+    _set_table_no_borders(table)
+    row = table.rows[0]
+    _set_row_cant_split(row)
+    cell = table.cell(0, 0)
+
+    header_text = _section_header_text(section) if include_header else ""
+    show_header_bg = getattr(page_config, "show_header_background_color", None)
+    text_bg = getattr(page_config, "text_background_color", None)
+
+    # One cell can carry one fill: the show-header colour wins when the
+    # show header is rendered here, otherwise the body colour.
+    fill = show_header_bg if (header_text and show_header_bg) else text_bg
+    if fill:
+        _set_cell_shading(cell, fill)
+    _set_cell_margins(cell)
+
+    first_used = False
+
+    def add_paragraph():
+        nonlocal first_used
+        if not first_used:
+            first_used = True
+            return cell.paragraphs[0]
+        return cell.add_paragraph()
+
+    if header_text:
+        for header_line in header_text.split("\n"):
+            run = add_paragraph().add_run(header_line)
+            run.bold = True
+            run.font.size = Pt(_SECTION_HEADER_SIZE_PT)
+        # Small gap between header and body.
+        gap_run = add_paragraph().add_run("")
+        gap_run.font.size = Pt(_GAP_FONT_SIZE_PT)
+
+    for line in resolved_rec.lines:
+        paragraph = add_paragraph()
+        for elem in line.elements:
+            if elem.kind == "screenshot":
+                continue
+            run = paragraph.add_run(elem.text)
+            _apply_run_style(run, elem.style)
+
+    paths = _screenshot_paths(resolved_rec, screenshot_map)
+    if paths:
+        _add_image_table(cell, paths, usable_width_in)
+        # Word requires a paragraph after a table at the end of a cell;
+        # this is the one paragraph excluded from keep_with_next.
+        cell.add_paragraph()
+
+    # Keep every paragraph but the trailing empty one with the next one.
+    paragraphs = list(cell.paragraphs)
+    for paragraph in paragraphs[:-1]:
+        paragraph.paragraph_format.keep_with_next = True
+
+
+def _add_header_only_table(doc, section, page_config) -> None:
+    """Render a show header for a section that has no recordings."""
+    table = doc.add_table(rows=1, cols=1)
+    _set_table_no_borders(table)
+    _set_row_cant_split(table.rows[0])
+    cell = table.cell(0, 0)
+    show_header_bg = getattr(page_config, "show_header_background_color", None)
+    text_bg = getattr(page_config, "text_background_color", None)
+    fill = show_header_bg or text_bg
+    if fill:
+        _set_cell_shading(cell, fill)
+    _set_cell_margins(cell)
+
+    header_text = _section_header_text(section)
+    first_used = False
+
+    def add_paragraph():
+        nonlocal first_used
+        if not first_used:
+            first_used = True
+            return cell.paragraphs[0]
+        return cell.add_paragraph()
+
+    for header_line in header_text.split("\n"):
+        run = add_paragraph().add_run(header_line)
+        run.bold = True
+        run.font.size = Pt(_SECTION_HEADER_SIZE_PT)
+
+    paragraphs = list(cell.paragraphs)
+    for paragraph in paragraphs[:-1]:
+        paragraph.paragraph_format.keep_with_next = True
+
+
+# ---------------------------------------------------------------------------
 # Main export function
 # ---------------------------------------------------------------------------
 
@@ -126,8 +353,9 @@ def export_layout_docx(
     output_path:
         Destination for the DOCX file.
     screenshot_paths_by_recording:
-        Accepted for signature parity with the PDF/XLSX exporters.  It is
-        intentionally ignored in this phase (screenshots land in P4b).
+        Mapping of ``recording.source_path`` -> list of screenshot file
+        paths.  When a recording is absent from the mapping, its
+        ``recording.screenshot_paths`` fallback is used.
 
     Returns
     -------
@@ -139,13 +367,12 @@ def export_layout_docx(
     LayoutDOCXExportError
         If validation fails or generation errors.
     """
-    del screenshot_paths_by_recording  # reserved for P4b
-
     output = Path(output_path)
     _validate_destination(output)
 
     layout = document.layout
     page_config = layout.page_config
+    screenshot_map = screenshot_paths_by_recording or {}
 
     doc = Document()
 
@@ -162,6 +389,10 @@ def export_layout_docx(
         section.bottom_margin = Inches(bottom / _MM_PER_INCH)
         section.left_margin = Inches(left / _MM_PER_INCH)
 
+    usable_width_in = max(
+        (page_config.width_mm - left - right) / _MM_PER_INCH, 0.1,
+    )
+
     # --- Page header / footer text ---
     header_text = _slot_text(getattr(layout, "header", None))
     footer_text = _slot_text(getattr(layout, "footer", None))
@@ -171,28 +402,25 @@ def export_layout_docx(
         if footer_text:
             section.footer.paragraphs[0].text = footer_text
 
-    # --- Show sections ---
-    sections = document.show_sections
-    for index, section in enumerate(sections):
+    # --- Show sections (continuous, no forced page breaks) ---
+    for index, section in enumerate(document.show_sections):
         if index > 0 and document.separator:
             doc.add_paragraph(document.separator)
 
-        # Show header (bold, 13 pt)
-        header_run = doc.add_paragraph().add_run(_section_header_text(section))
-        header_run.bold = True
-        header_run.font.size = Pt(_SECTION_HEADER_SIZE_PT)
+        if not section.recordings:
+            _add_header_only_table(doc, section, page_config)
+            continue
 
-        # Recordings
-        for resolved_rec in section.recordings:
-            for line in resolved_rec.lines:
-                paragraph = doc.add_paragraph()
-                for elem in line.elements:
-                    if elem.kind == "screenshot":
-                        continue
-                    run = paragraph.add_run(elem.text)
-                    _apply_run_style(run, elem.style)
-            # Visual gap between recordings.
-            doc.add_paragraph()
+        for rec_index, resolved_rec in enumerate(section.recordings):
+            _add_recording(
+                doc,
+                section,
+                resolved_rec,
+                include_header=(rec_index == 0),
+                page_config=page_config,
+                screenshot_map=screenshot_map,
+                usable_width_in=usable_width_in,
+            )
 
     # --- Save via temp file (atomic) ---
     try:

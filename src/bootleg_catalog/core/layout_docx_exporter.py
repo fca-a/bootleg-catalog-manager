@@ -21,6 +21,7 @@ Public API
 from __future__ import annotations
 
 import io
+import logging
 import math
 import os
 import re
@@ -33,7 +34,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
-from PIL import Image
+from PIL import Image, ImageCms
 
 from bootleg_catalog.core.layout_pdf_exporter import (
     _split_screenshot_segments,
@@ -61,6 +62,12 @@ _CELL_MARGIN_HORIZONTAL_TWIPS = 120
 _GAP_FONT_SIZE_PT = 4
 _JPEG_QUALITY = 85
 _RECORDING_SPACER_PT = 18
+_BAND_LOGO_PADDING_IN = 0.24
+_BAND_TEXT_PADDING_IN = 0.28
+_HEADER_FOOTER_DISTANCE_IN = 0.35
+_BAND_BODY_GAP_IN = 0.15
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -142,7 +149,91 @@ def _style_band_run(
     color = getattr(slot, "color", None)
     if color and _HEX_RE.match(str(color)):
         run.font.color.rgb = RGBColor.from_string(color.lstrip("#").upper())
-    return size_pt / 72.0 + 0.12
+    return size_pt / 72.0
+
+
+def _average_foreground_luminance(img) -> float | None:
+    """Mean luminance of opaque pixels (alpha >= 128), or ``None``."""
+    rgba = img.convert("RGBA")
+    rgba.thumbnail((128, 128))
+    width, height = rgba.size
+    total = 0.0
+    count = 0
+    for y in range(height):
+        for x in range(width):
+            red, green, blue, alpha = rgba.getpixel((x, y))
+            if alpha >= 128:
+                total += 0.299 * red + 0.587 * green + 0.114 * blue
+                count += 1
+    return total / count if count else None
+
+
+def _hex_luminance(background: str | None) -> float | None:
+    """Luminance of a ``#RRGGBB`` colour, or ``None`` if malformed."""
+    hex_color = (background or "#FFFFFF").lstrip("#")
+    try:
+        red, green, blue = (
+            int(hex_color[index:index + 2], 16) for index in (0, 2, 4)
+        )
+    except (TypeError, ValueError):
+        return None
+    return 0.299 * red + 0.587 * green + 0.114 * blue
+
+
+def _prepare_band_logo(path):
+    """Return ``(picture_source, foreground_luminance)`` for a logo.
+
+    PNGs carrying an ICC profile are converted to sRGB so Word sees the
+    same gamut as Qt, with the alpha channel preserved.  When no ICC
+    profile is present — or conversion fails — the original path is
+    returned so its bytes are embedded verbatim.  Transparency is never
+    flattened: Word composites it against the band, exactly like the PDF
+    renderer.
+    """
+    if Path(path).suffix.lower() != ".png":
+        return str(path), None
+    try:
+        with Image.open(path) as opened:
+            opened.load()
+            img = opened.copy()
+            info = dict(opened.info)
+    except Exception:
+        return str(path), None
+
+    has_alpha = (
+        img.mode in ("RGBA", "LA")
+        or "transparency" in info
+    )
+    icc_bytes = info.get("icc_profile")
+    if not icc_bytes:
+        return str(path), (
+            _average_foreground_luminance(img) if has_alpha else None
+        )
+
+    try:
+        source_profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_bytes))
+        srgb_profile = ImageCms.createProfile("sRGB")
+        img = ImageCms.profileToProfile(
+            img,
+            source_profile,
+            srgb_profile,
+            outputMode="RGBA" if has_alpha else "RGB",
+        )
+    except Exception:
+        # Unsupported or mismatched profile: embed the original untouched.
+        return str(path), (
+            _average_foreground_luminance(img) if has_alpha else None
+        )
+
+    img.info.pop("icc_profile", None)
+    has_alpha = img.mode in ("RGBA", "LA")
+    foreground = (
+        _average_foreground_luminance(img) if has_alpha else None
+    )
+    buffer = io.BytesIO()
+    img.save(buffer, "PNG")
+    buffer.seek(0)
+    return buffer, foreground
 
 
 def _render_band(
@@ -155,7 +246,7 @@ def _render_band(
     recording=None,
     content_width_in: float = 6.5,
     font_name: str = _DEFAULT_FONT,
-) -> None:
+) -> float:
     """Render one header/footer band into *container*.
 
     A "simple" band (only centred text, no background, no logo) is a
@@ -165,10 +256,10 @@ def _render_band(
     tallest logo or text slot.
     """
     if band_config is None or not getattr(band_config, "enabled", False):
-        return
+        return 0.0
     slots = _band_slots(band_config, recording)
     if not any(slots):
-        return
+        return 0.0
 
     background = (
         page_config.header_background_color
@@ -190,11 +281,10 @@ def _render_band(
         _zero_paragraph_spacing(paragraph)
         _kind, text, slot = slots[1]
         run = paragraph.add_run(text)
-        _style_band_run(
+        return _style_band_run(
             run, slot, default_font_pt=default_font_pt,
             font_name=font_name, plain_footer=plain_footer,
         )
-        return
 
     # A table cannot be the first element of a Word header, and the
     # header must end with a paragraph.  Both padding paragraphs are
@@ -268,16 +358,27 @@ def _render_band(
                 _style_band_run(
                     run, slot, default_font_pt=default_font_pt,
                     font_name=font_name, plain_footer=plain_footer,
-                ),
+                ) + _BAND_TEXT_PADDING_IN,
             )
             continue
+        logo_source, foreground = _prepare_band_logo(payload)
+        if background and foreground is not None:
+            band = _hex_luminance(background)
+            if band is not None and abs(foreground - band) < 0.2 * 255:
+                logger.warning(
+                    "Logo '%s' has low contrast against the band color; "
+                    "consider a darker logo variant.",
+                    slot.logo_file or Path(payload).name,
+                )
         try:
             shape = paragraph.add_run().add_picture(
-                str(payload), width=Inches(slot.width_mm / _MM_PER_INCH),
+                logo_source, width=Inches(slot.width_mm / _MM_PER_INCH),
             )
         except Exception:
             continue  # unreadable/missing logo: never crash the export
-        max_height_in = max(max_height_in, shape.height.inches + 0.1)
+        max_height_in = max(
+            max_height_in, shape.height.inches + _BAND_LOGO_PADDING_IN,
+        )
 
     for column in table.columns:
         column.width = Inches(column_width_in)
@@ -289,6 +390,7 @@ def _render_band(
     _zero_paragraph_spacing(tail, line_spacing_pt=1)
     tail.add_run("").font.size = Pt(1)
     _set_paragraph_mark_size(tail, 1)
+    return max_height_in
 
 
 def _line_text(line) -> str:
@@ -784,6 +886,9 @@ def export_layout_docx(
     header_active = header_config is not None and header_config.enabled
     footer_active = footer_config is not None and footer_config.enabled
 
+    header_band_in = 0.0
+    footer_band_in = 0.0
+
     # Only the first section is rendered: later sections stay linked to
     # it, so every page shares the same band without duplicating parts.
     if header_active:
@@ -792,7 +897,7 @@ def export_layout_docx(
             header_container = primary_section.first_page_header
         else:
             header_container = primary_section.header
-        _render_band(
+        header_band_in = _render_band(
             header_container,
             header_config,
             _BODY_FONT_SIZE_PT,
@@ -809,21 +914,64 @@ def export_layout_docx(
             # footer, so mirror the footer there to keep it on every page.
             footer_targets.append(primary_section.first_page_footer)
         for footer_container in footer_targets:
-            _render_band(
-                footer_container,
-                footer_config,
-                _BODY_FONT_SIZE_PT,
-                is_header=False,
-                page_config=page_config,
-                recording=first_recording,
-                content_width_in=usable_width_in,
-                font_name=font_name,
+            footer_band_in = max(
+                footer_band_in,
+                _render_band(
+                    footer_container,
+                    footer_config,
+                    _BODY_FONT_SIZE_PT,
+                    is_header=False,
+                    page_config=page_config,
+                    recording=first_recording,
+                    content_width_in=usable_width_in,
+                    font_name=font_name,
+                ),
             )
+
+    header_scope = (
+        getattr(header_config, "scope", "all") if header_active else "all"
+    )
+    base_top = Inches(top / _MM_PER_INCH)
+    base_bottom = Inches(bottom / _MM_PER_INCH)
 
     if header_active or footer_active:
         for section in doc.sections:
-            section.header_distance = Inches(0.2)
-            section.footer_distance = Inches(0.2)
+            if header_active:
+                if header_scope == "first":
+                    needed = Inches(header_band_in + 0.1)
+                    if base_top >= needed:
+                        section.top_margin = base_top
+                        section.header_distance = base_top - needed
+                    else:
+                        section.top_margin = needed
+                        section.header_distance = Inches(0.05)
+                else:
+                    section.header_distance = Inches(
+                        _HEADER_FOOTER_DISTANCE_IN
+                    )
+                    needed = Inches(
+                        _HEADER_FOOTER_DISTANCE_IN
+                        + header_band_in + _BAND_BODY_GAP_IN
+                    )
+                    if needed > section.top_margin:
+                        section.top_margin = needed
+            else:
+                section.header_distance = Inches(
+                    _HEADER_FOOTER_DISTANCE_IN
+                )
+
+            if footer_active:
+                needed = Inches(footer_band_in + 0.1)
+                if base_bottom >= needed:
+                    section.bottom_margin = base_bottom
+                    section.footer_distance = base_bottom - needed
+                else:
+                    section.bottom_margin = needed
+                    section.footer_distance = Inches(0.05)
+            else:
+                section.footer_distance = Inches(
+                    _HEADER_FOOTER_DISTANCE_IN
+                )
 
     # --- Show sections (continuous, no forced page breaks) ---
     for index, section in enumerate(document.show_sections):

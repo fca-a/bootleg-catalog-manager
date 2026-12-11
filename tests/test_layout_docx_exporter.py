@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
+import zipfile
 from pathlib import Path
 
 import pytest
 from docx.oxml.ns import qn
-from docx.shared import Pt
+from docx.shared import Inches, Pt
 from docx.text.paragraph import Paragraph
 
 from bootleg_catalog.core.field_resolver import ResolvedElement, ResolvedLine
@@ -150,6 +153,23 @@ def _make_small_jpeg(path: Path) -> Path:
     from PIL import Image
     img = Image.new("RGB", (64, 48), color=(128, 64, 32))
     img.save(path, "JPEG")
+    return path
+
+
+def _make_small_png(path: Path) -> Path:
+    """Create a small RGBA PNG (transparent-capable) for logo tests."""
+    from PIL import Image
+    img = Image.new("RGBA", (64, 48), color=(200, 160, 40, 255))
+    img.save(path, "PNG")
+    return path
+
+
+def _make_transparent_logo(path: Path) -> Path:
+    """Create a PNG whose border is fully transparent."""
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (64, 48), color=(0, 0, 0, 0))
+    ImageDraw.Draw(img).rectangle((12, 10, 52, 38), fill=(200, 160, 40, 255))
+    img.save(path, "PNG")
     return path
 
 
@@ -330,6 +350,237 @@ class TestLayoutDOCXExport:
         doc = docx.Document(out)
         header = doc.sections[0].header
         assert len(header._element.xpath(".//w:drawing")) == 0
+
+    def test_logo_not_reencoded(self, tmp_path: Path, monkeypatch) -> None:
+        """A PNG logo is embedded verbatim, never re-encoded to JPEG."""
+        logo = _make_small_png(tmp_path / "logo.png")
+        original = logo.read_bytes()
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
+        doc_model = _make_document(
+            header=HeaderConfig(
+                enabled=True,
+                center=LogoSlot(width_mm=15, logo_file="logo.png"),
+            ),
+        )
+        out = tmp_path / "logo_png.docx"
+        export_layout_docx(doc_model, out)
+        with zipfile.ZipFile(out) as archive:
+            media = [
+                name for name in archive.namelist()
+                if name.startswith("word/media/")
+            ]
+            assert media
+            suffixes = {Path(name).suffix.lower() for name in media}
+            assert ".png" in suffixes
+            assert ".jpeg" not in suffixes
+            assert any(archive.read(name) == original for name in media)
+
+    def test_header_band_has_padding(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """Row height leaves at least 0.24 in around the tallest logo."""
+        logo = _make_small_png(tmp_path / "logo.png")
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
+        doc_model = _make_document(
+            header=HeaderConfig(
+                enabled=True,
+                center=LogoSlot(width_mm=15, logo_file="logo.png"),
+            ),
+        )
+        out = tmp_path / "band_padding.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        header = doc.sections[0].header
+        extent = header._element.xpath(".//w:drawing")[0].find(
+            ".//" + qn("wp:extent")
+        )
+        logo_height_in = int(extent.get("cy")) / 914400
+        row = header.tables[0].rows[0]
+        assert row.height.inches + 0.001 >= logo_height_in + 0.24
+
+    def test_header_sits_below_page_top(self, tmp_path: Path) -> None:
+        """Header distance leaves a 0.35 in gap from the page edge."""
+        doc_model = _make_document(
+            header=HeaderConfig(
+                enabled=True,
+                center=TextSlot(text="center text"),
+            ),
+        )
+        out = tmp_path / "header_distance.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        section = doc.sections[0]
+        assert section.header_distance == Inches(0.35)
+        assert section.footer_distance == Inches(0.35)
+
+    def test_body_does_not_overlap_header(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """Top margin always clears the header band plus a body gap."""
+        logo = _make_small_png(tmp_path / "logo.png")
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
+        doc_model = _make_document(
+            header=HeaderConfig(
+                enabled=True,
+                center=LogoSlot(width_mm=15, logo_file="logo.png"),
+            ),
+        )
+        out = tmp_path / "header_margin.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        section = doc.sections[0]
+        band_height = section.header.tables[0].rows[0].height
+        assert section.top_margin >= (
+            section.header_distance + band_height + Inches(0.15)
+        )
+
+    def test_scope_first_does_not_bump_margin(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """scope='first' only reserves band + 0.1 in, not the full P4g formula."""
+        logo = _make_small_png(tmp_path / "logo.png")
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
+        doc_model = _make_document(
+            page_config=PageConfig(margin_top_mm=0.79 * 25.4),
+            header=HeaderConfig(
+                enabled=True,
+                scope="first",
+                center=LogoSlot(width_mm=15.58, logo_file="logo.png"),
+            ),
+        )
+        out = tmp_path / "scope_first.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        section = doc.sections[0]
+        band = section.first_page_header.tables[0].rows[0].height
+        assert section.top_margin == pytest.approx(
+            band + Inches(0.1), abs=Inches(0.002),
+        )
+        assert section.top_margin.inches == pytest.approx(0.8, abs=0.02)
+        assert section.header_distance == Inches(0.05)
+
+    def test_scope_all_bumps_margin(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """scope='all' keeps the 0.35 + band + 0.15 formula."""
+        logo = _make_small_png(tmp_path / "logo.png")
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
+        doc_model = _make_document(
+            page_config=PageConfig(margin_top_mm=0.5 * 25.4),
+            header=HeaderConfig(
+                enabled=True,
+                center=LogoSlot(width_mm=15.58, logo_file="logo.png"),
+            ),
+        )
+        out = tmp_path / "scope_all.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        section = doc.sections[0]
+        assert section.top_margin.inches == pytest.approx(1.2, abs=0.02)
+        assert section.header_distance == Inches(0.35)
+
+    def test_logo_transparency_preserved(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """A transparent PNG keeps its alpha channel on a shaded band."""
+        logo = _make_transparent_logo(tmp_path / "logo.png")
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
+        doc_model = _make_document(
+            page_config=PageConfig(header_background_color="#f3f4f6"),
+            header=HeaderConfig(
+                enabled=True,
+                center=LogoSlot(width_mm=15, logo_file="logo.png"),
+            ),
+        )
+        out = tmp_path / "logo_transparency.docx"
+        export_layout_docx(doc_model, out)
+        from PIL import Image
+        with zipfile.ZipFile(out) as archive:
+            media = [
+                name for name in archive.namelist()
+                if name.startswith("word/media/")
+            ]
+            data = next(
+                archive.read(name) for name in media
+                if Path(name).suffix.lower() == ".png"
+            )
+        with Image.open(io.BytesIO(data)) as embedded:
+            assert embedded.mode == "RGBA"
+
+    def test_logo_bytes_verbatim_when_no_icc(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """Without an ICC profile the source PNG bytes are embedded as-is."""
+        logo = _make_transparent_logo(tmp_path / "logo.png")
+        digest = hashlib.sha256(logo.read_bytes()).hexdigest()
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
+        doc_model = _make_document(
+            page_config=PageConfig(header_background_color="#f3f4f6"),
+            header=HeaderConfig(
+                enabled=True,
+                center=LogoSlot(width_mm=15, logo_file="logo.png"),
+            ),
+        )
+        out = tmp_path / "logo_verbatim.docx"
+        export_layout_docx(doc_model, out)
+        with zipfile.ZipFile(out) as archive:
+            data = next(
+                archive.read(name)
+                for name in archive.namelist()
+                if name.startswith("word/media/")
+                and name.endswith(".png")
+            )
+        assert hashlib.sha256(data).hexdigest() == digest
+
+    def test_logo_srgb_converted(self, tmp_path: Path, monkeypatch) -> None:
+        """An embedded ICC profile never survives into the DOCX media."""
+        from PIL import Image, ImageCms
+        logo = tmp_path / "profile.png"
+        profile = ImageCms.ImageCmsProfile(
+            ImageCms.createProfile("sRGB")
+        ).tobytes()
+        Image.new("RGBA", (64, 48), (200, 160, 40, 255)).save(
+            logo, "PNG", icc_profile=profile,
+        )
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
+        doc_model = _make_document(
+            header=HeaderConfig(
+                enabled=True,
+                center=LogoSlot(width_mm=15, logo_file="profile.png"),
+            ),
+        )
+        out = tmp_path / "logo_srgb.docx"
+        export_layout_docx(doc_model, out)
+        with zipfile.ZipFile(out) as archive:
+            media = [
+                name for name in archive.namelist()
+                if name.startswith("word/media/")
+            ]
+            data = next(
+                archive.read(name) for name in media
+                if Path(name).suffix.lower() == ".png"
+            )
+        with Image.open(io.BytesIO(data)) as embedded:
+            assert embedded.mode == "RGBA"
+            icc = embedded.info.get("icc_profile")
+            if icc is not None:
+                name = ImageCms.getProfileName(
+                    ImageCms.ImageCmsProfile(io.BytesIO(icc))
+                )
+                assert "srgb" in name.lower()
 
     def test_bold_italic_color_preserved(self, tmp_path: Path) -> None:
         """Bold/italic/color element styles become run formatting."""

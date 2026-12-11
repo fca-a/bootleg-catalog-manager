@@ -56,6 +56,8 @@ _SECTION_HEADER_SIZE_PT = 13
 _FONT_FILE_SUFFIXES = {".ttf", ".otf", ".ttc"}
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _SCREENSHOT_COLUMNS = 3
+# Unshaded spacer row between the show-header block and the body block.
+_HEADER_BODY_GAP_PT = 4.0
 # ~4 px top/bottom and ~8 px left/right at 96 DPI (1 px = 15 twips).
 _CELL_MARGIN_VERTICAL_TWIPS = 60
 _CELL_MARGIN_HORIZONTAL_TWIPS = 120
@@ -180,84 +182,30 @@ def _hex_luminance(background: str | None) -> float | None:
     return 0.299 * red + 0.587 * green + 0.114 * blue
 
 
-def _parse_hex_rgb(background: str | None) -> tuple[int, int, int] | None:
-    """Parse a ``#RRGGBB`` colour into an RGB tuple, or ``None``."""
-    hex_color = (background or "").lstrip("#")
-    if len(hex_color) != 6:
-        return None
+def _visible_bbox(img):
+    """Bounding box of visibly opaque pixels.
+
+    A plain ``getbbox()`` also counts the near-invisible anti-aliasing
+    halo (alpha 1-15) some exported PNGs carry, so the canvas is never
+    trimmed and the artwork stays off-centre.  Thresholding the alpha
+    channel at 16 trims only padding a viewer can actually see.
+    """
     try:
-        return tuple(
-            int(hex_color[index:index + 2], 16) for index in (0, 2, 4)
-        )
-    except ValueError:
-        return None
+        alpha = img.getchannel("A")
+    except (ValueError, OSError):
+        return img.getbbox()
+    return alpha.point(lambda value: 255 if value >= 16 else 0).getbbox()
 
 
-def _gold_core_coords(img) -> list[tuple[int, int]]:
-    """Coordinates of warm, fully opaque pixels (a logo's gold core).
-
-    Warm pixels are those with ``R > G > B`` and a red/blue spread of at
-    least 40; if the artwork has no such pixel, every fully opaque pixel
-    is used so the measurement still works for arbitrary logos.
-    """
-    rgba = img.convert("RGBA")
-    width, height = rgba.size
-    step = max(1, min(width, height) // 128)
-    warm: list[tuple[int, int]] = []
-    opaque: list[tuple[int, int]] = []
-    for y in range(0, height, step):
-        for x in range(0, width, step):
-            red, green, blue, alpha = rgba.getpixel((x, y))
-            if alpha < 255:
-                continue
-            opaque.append((x, y))
-            if red > green > blue and (red - blue) >= 40:
-                warm.append((x, y))
-    return warm or opaque
-
-
-def _mean_rgb_at(
-    img, coords: list[tuple[int, int]],
-) -> tuple[float, float, float] | None:
-    """Mean RGB of *img* sampled at *coords*, or ``None`` when empty."""
-    if not coords:
-        return None
-    rgb = img.convert("RGB")
-    red = green = blue = 0
-    for x, y in coords:
-        pixel = rgb.getpixel((x, y))
-        red += pixel[0]
-        green += pixel[1]
-        blue += pixel[2]
-    count = len(coords)
-    return (red / count, green / count, blue / count)
-
-
-def _flatten_logo(img, background: str | None):
-    """Composite an alpha-carrying logo onto a solid band colour.
-
-    Returns an ``RGB`` image, or ``None`` when no valid background colour
-    is available and the alpha channel must be kept.
-    """
-    rgb = _parse_hex_rgb(background)
-    if rgb is None:
-        return None
-    rgba = img.convert("RGBA")
-    layer = Image.new("RGBA", rgba.size, (*rgb, 255))
-    return Image.alpha_composite(layer, rgba).convert("RGB")
-
-
-def _prepare_band_logo(path, background: str | None = None):
+def _prepare_band_logo(path):
     """Return ``(picture_source, foreground_luminance)`` for a logo.
 
-    PNGs carrying an ICC profile are converted to sRGB so Word sees the
-    same gamut as Qt.  Transparent logos placed on a shaded band are
-    flattened onto that band colour, because Word's own alpha compositing
-    differs from Qt's and makes semi-transparent edges look washed out.
-    The composited RGB image is embedded as a plain PNG, so Word has no
-    alpha left to mis-blend.  On an unshaded (transparent) band the alpha
-    channel is preserved.  Without an ICC profile, untouched logos are
-    embedded byte-verbatim.
+    Transparent padding is trimmed so the visible artwork — not the
+    padded canvas — is centred in its slot.  PNGs carrying an ICC
+    profile are converted to sRGB with the alpha channel preserved.
+    When neither conversion nor trimming is needed the original bytes
+    are embedded verbatim, and the alpha channel is always kept so Word
+    composites the logo against the band exactly like Qt does.
     """
     if Path(path).suffix.lower() != ".png":
         return str(path), None
@@ -269,14 +217,13 @@ def _prepare_band_logo(path, background: str | None = None):
     except Exception:
         return str(path), None
 
-    has_alpha = (
-        img.mode in ("RGBA", "LA")
-        or "transparency" in info
-    )
+    if "transparency" in info and img.mode not in ("RGBA", "LA"):
+        img = img.convert("RGBA")
+    has_alpha = img.mode in ("RGBA", "LA")
     foreground = (
         _average_foreground_luminance(img) if has_alpha else None
     )
-    converted = False
+    modified = False
     icc_bytes = info.get("icc_profile")
     if icc_bytes:
         try:
@@ -296,42 +243,14 @@ def _prepare_band_logo(path, background: str | None = None):
             return str(path), foreground
         img.info.pop("icc_profile", None)
         has_alpha = img.mode in ("RGBA", "LA")
-        converted = True
+        modified = True
 
-    # Opaque logo: nothing to composite.
-    if not has_alpha:
-        if not converted:
-            return str(path), None
-        buffer = io.BytesIO()
-        img.save(buffer, "PNG")
-        buffer.seek(0)
-        return buffer, None
+    bbox = _visible_bbox(img)
+    if bbox is not None and bbox != (0, 0, *img.size):
+        img = img.crop(bbox)
+        modified = True
 
-    # Transparent logo on a shaded band: flatten onto the band colour so
-    # Word never has to composite alpha itself.
-    if background is not None:
-        coords = _gold_core_coords(img)
-        before = _mean_rgb_at(img, coords)
-        flattened = _flatten_logo(img, background)
-        if flattened is not None:
-            after = _mean_rgb_at(flattened, coords)
-            if before is not None and after is not None:
-                shift = tuple(
-                    abs(a - b) for a, b in zip(before, after)
-                )
-                if max(shift) > 2.0:
-                    logger.warning(
-                        "Logo '%s' core colour shifted by "
-                        "%.1f/%.1f/%.1f RGB while flattening onto %s.",
-                        Path(path).name, *shift, background,
-                    )
-            buffer = io.BytesIO()
-            flattened.save(buffer, "PNG")
-            buffer.seek(0)
-            return buffer, foreground
-
-    # Unshaded band: keep the (possibly sRGB-converted) alpha image.
-    if not converted:
+    if not modified:
         return str(path), foreground
     buffer = io.BytesIO()
     img.save(buffer, "PNG")
@@ -399,7 +318,13 @@ def _render_band(
 
     occupied = [i for i, entry in enumerate(slots) if entry is not None]
     single_index = occupied[0] if len(occupied) == 1 else None
-    column_count = 1 if single_index is not None else 3
+    has_logo = any(
+        entry is not None and entry[0] == "logo" for entry in slots
+    )
+    # A logo always gets the middle of a three-column band so its centre
+    # is the band centre.  A single text slot keeps the full width so
+    # footer text never wraps inside a third-width cell.
+    column_count = 1 if single_index is not None and not has_logo else 3
 
     table = container.add_table(
         rows=1, cols=column_count, width=Inches(max(content_width_in, 0.1)),
@@ -421,26 +346,42 @@ def _render_band(
                 "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook",
             ),
         )
-    tblW.set(qn("w:type"), "pct")
-    tblW.set(qn("w:w"), "5000")
+    tblW.set(qn("w:type"), "dxa")
+    tblW.set(
+        qn("w:w"),
+        str(round(max(content_width_in, 0.1) * 1440)),
+    )
+
+    # Centre the band in the text column and pin the indent to zero so a
+    # centred logo sits exactly on the page centre line.
+    justify = OxmlElement("w:jc")
+    justify.set(qn("w:val"), "center")
+    _insert_tblpr_child(
+        tblPr,
+        justify,
+        (
+            "w:tblCellSpacing", "w:tblInd", "w:tblBorders", "w:shd",
+            "w:tblLayout", "w:tblCellMar", "w:tblLook",
+        ),
+    )
 
     alignments = (
         WD_ALIGN_PARAGRAPH.LEFT,
         WD_ALIGN_PARAGRAPH.CENTER,
         WD_ALIGN_PARAGRAPH.RIGHT,
     )
-    if single_index is None:
-        # Several slots share the band: one equal third each.
-        column_width_in = max(content_width_in, 0.1) / 3.0
-        cells_to_fill = list(zip(table.rows[0].cells, slots, alignments))
-    else:
-        # One slot only: give it the whole band so long text never
-        # wraps inside a third-width cell.
+    if column_count == 1:
+        # One text slot: give it the whole band so long text never wraps
+        # inside a third-width cell.
         column_width_in = max(content_width_in, 0.1)
         cells_to_fill = [(
             table.rows[0].cells[0], slots[single_index],
             alignments[single_index],
         )]
+    else:
+        # Three equal thirds; a lone logo occupies the centre cell.
+        column_width_in = max(content_width_in, 0.1) / 3.0
+        cells_to_fill = list(zip(table.rows[0].cells, slots, alignments))
     max_height_in = 0.2
 
     for cell, entry, alignment in cells_to_fill:
@@ -464,7 +405,7 @@ def _render_band(
                 ) + _BAND_TEXT_PADDING_IN,
             )
             continue
-        logo_source, foreground = _prepare_band_logo(payload, background)
+        logo_source, foreground = _prepare_band_logo(payload)
         if background and foreground is not None:
             band = _hex_luminance(background)
             if band is not None and abs(foreground - band) < 0.2 * 255:
@@ -483,6 +424,8 @@ def _render_band(
             max_height_in, shape.height.inches + _BAND_LOGO_PADDING_IN,
         )
 
+    for cell in table.rows[0].cells:
+        cell.width = Inches(column_width_in)
     for column in table.columns:
         column.width = Inches(column_width_in)
     row = table.rows[0]
@@ -715,6 +658,24 @@ def _add_image_table(
     _set_table_zero_spacing(table)
     table.autofit = False
 
+    # Pin the grid to the exact usable width in twips; a percentage/auto
+    # width lets Word redistribute columns and leaves gaps between photos.
+    grid_width = table._tbl.tblPr.find(qn("w:tblW"))
+    if grid_width is None:
+        grid_width = OxmlElement("w:tblW")
+        _insert_tblpr_child(
+            table._tbl.tblPr,
+            grid_width,
+            (
+                "w:jc", "w:tblCellSpacing", "w:tblInd", "w:tblBorders",
+                "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook",
+            ),
+        )
+    grid_width.set(qn("w:type"), "dxa")
+    grid_width.set(
+        qn("w:w"), str(round(max(usable_width_in, 0.1) * 1440)),
+    )
+
     column_width_in = usable_width_in / columns
     for column in table.columns:
         column.width = Inches(column_width_in)
@@ -789,24 +750,61 @@ def _add_recording(
     screenshot_map: dict[str, list[str]],
     usable_width_in: float,
 ) -> None:
-    """Render one recording as a single keep-together outer table."""
-    table = doc.add_table(rows=1, cols=1)
-    _set_table_no_borders(table)
-    _set_table_zero_spacing(table)
-    row = table.rows[0]
-    _set_row_cant_split(row)
-    cell = table.cell(0, 0)
+    """Render one recording as a keep-together outer table.
 
+    When the show header is rendered here it gets its own shaded row,
+    followed by an unshaded spacer row and then the body row, so the
+    header and body never merge into one grey block.
+    """
     header_text = _section_header_text(section) if include_header else ""
     show_header_bg = getattr(page_config, "show_header_background_color", None)
     text_bg = getattr(page_config, "text_background_color", None)
 
-    # One cell can carry one fill: the show-header colour wins when the
-    # show header is rendered here, otherwise the body colour.
-    fill = show_header_bg if (header_text and show_header_bg) else text_bg
-    if fill:
-        _set_cell_shading(cell, fill)
-    _set_cell_margins(cell)
+    row_count = 3 if header_text else 1
+    table = doc.add_table(rows=row_count, cols=1)
+    _set_table_no_borders(table)
+    _set_table_zero_spacing(table)
+    for row in table.rows:
+        _set_row_cant_split(row)
+
+    if header_text:
+        header_cell = table.cell(0, 0)
+        if show_header_bg:
+            _set_cell_shading(header_cell, show_header_bg)
+        _set_cell_margins(header_cell)
+        first_header = True
+        for header_line in header_text.split("\n"):
+            if first_header:
+                paragraph = header_cell.paragraphs[0]
+                first_header = False
+            else:
+                paragraph = header_cell.add_paragraph()
+            _zero_paragraph_spacing(paragraph)
+            paragraph.paragraph_format.keep_with_next = True
+            run = paragraph.add_run(header_line)
+            run.bold = True
+            run.font.size = Pt(_SECTION_HEADER_SIZE_PT)
+
+        # Unshaded spacer row: the white gap between the two grey blocks.
+        spacer_row = table.rows[1]
+        spacer_cell = table.cell(1, 0)
+        _set_cell_margins(spacer_cell, top=0, bottom=0, left=0, right=0)
+        spacer_paragraph = spacer_cell.paragraphs[0]
+        _zero_paragraph_spacing(spacer_paragraph, line_spacing_pt=1)
+        spacer_paragraph.add_run("").font.size = Pt(1)
+        _set_paragraph_mark_size(spacer_paragraph, 1)
+        spacer_row.height = Pt(_HEADER_BODY_GAP_PT)
+        spacer_row.height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
+
+        cell = table.cell(2, 0)
+        if text_bg:
+            _set_cell_shading(cell, text_bg)
+        _set_cell_margins(cell)
+    else:
+        cell = table.cell(0, 0)
+        if text_bg:
+            _set_cell_shading(cell, text_bg)
+        _set_cell_margins(cell)
 
     first_used = False
 
@@ -819,17 +817,6 @@ def _add_recording(
             paragraph = cell.add_paragraph()
         _zero_paragraph_spacing(paragraph, line_spacing_pt=line_spacing_pt)
         return paragraph
-
-    if header_text:
-        for header_line in header_text.split("\n"):
-            run = add_paragraph().add_run(header_line)
-            run.bold = True
-            run.font.size = Pt(_SECTION_HEADER_SIZE_PT)
-        # Small gap between header and body.
-        gap_paragraph = add_paragraph(line_spacing_pt=_GAP_FONT_SIZE_PT)
-        gap_run = gap_paragraph.add_run("")
-        gap_run.font.size = Pt(_GAP_FONT_SIZE_PT)
-        _set_paragraph_mark_size(gap_paragraph, _GAP_FONT_SIZE_PT)
 
     paths = _screenshot_paths(resolved_rec, screenshot_map)
     cursor = 0
@@ -861,7 +848,7 @@ def _add_recording(
                 cursor += count
                 if chunk:
                     _add_image_table(
-                        cell, chunk, usable_width_in, fill=fill,
+                        cell, chunk, usable_width_in, fill=text_bg,
                     )
                 continue
             flush_blank_lines()
@@ -1079,8 +1066,26 @@ def export_layout_docx(
     # --- Show sections (continuous, no forced page breaks) ---
     for index, section in enumerate(document.show_sections):
         if index > 0 and document.separator:
-            separator = doc.add_paragraph(document.separator)
+            # Thin grey rule between shows (the separator string itself is
+            # no longer printed as a dash).
+            separator = doc.add_paragraph()
             _zero_paragraph_spacing(separator)
+            separator.paragraph_format.space_before = Pt(6)
+            separator.paragraph_format.space_after = Pt(6)
+            pPr = separator._p.get_or_add_pPr()
+            pBdr = OxmlElement("w:pBdr")
+            bottom = OxmlElement("w:bottom")
+            bottom.set(qn("w:val"), "single")
+            bottom.set(qn("w:sz"), "6")
+            bottom.set(qn("w:space"), "1")
+            bottom.set(qn("w:color"), "999999")
+            pBdr.append(bottom)
+            try:
+                pPr.insert_element_before(
+                    pBdr, "w:snapToGrid", "w:spacing", "w:ind",
+                )
+            except (AttributeError, ValueError):
+                pPr.append(pBdr)
 
         if not section.recordings:
             _add_header_only_table(doc, section, page_config)

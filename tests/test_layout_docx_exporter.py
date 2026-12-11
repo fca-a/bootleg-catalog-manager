@@ -126,6 +126,11 @@ def _make_document(
     )
 
 
+def _recording_body_cell(table):
+    """The body cell of a recording table (its last row)."""
+    return table.cell(len(table.rows) - 1, 0)
+
+
 def _iter_paragraphs(container):
     """Yield every paragraph, including paragraphs inside (nested) tables."""
     for paragraph in container.paragraphs:
@@ -295,6 +300,47 @@ class TestLayoutDOCXExport:
             shd = cell._tc.tcPr.find(qn("w:shd"))
             assert shd is not None
             assert shd.get(qn("w:fill")).lower() == "aabbcc"
+
+    def test_header_table_centered(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """A logo band is a centred 3-column table pinned at indent zero."""
+        logo = _make_small_png(tmp_path / "logo.png")
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
+        doc_model = _make_document(
+            header=HeaderConfig(
+                enabled=True,
+                center=LogoSlot(width_mm=15, logo_file="logo.png"),
+            ),
+        )
+        out = tmp_path / "header_centred.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        doc = docx.Document(out)
+        table = doc.sections[0].header.tables[0]
+        tblPr = table._tbl.tblPr
+        jc = tblPr.find(qn("w:jc"))
+        assert jc is not None
+        assert jc.get(qn("w:val")) == "center"
+        ind = tblPr.find(qn("w:tblInd"))
+        assert ind is not None
+        assert ind.get(qn("w:w")) == "0"
+        grid = table._tbl.find(qn("w:tblGrid"))
+        widths = [
+            int(gc.get(qn("w:w")))
+            for gc in grid.findall(qn("w:gridCol"))
+        ]
+        assert len(widths) == 3
+        assert max(widths) - min(widths) <= 1
+        tblW = tblPr.find(qn("w:tblW"))
+        assert tblW.get(qn("w:type")) == "dxa"
+        assert abs(int(tblW.get(qn("w:w"))) - sum(widths)) <= 1
+        cell_widths = [cell.width.twips for cell in table.rows[0].cells]
+        assert max(cell_widths) - min(cell_widths) <= 1
+        centre = table.rows[0].cells[1].paragraphs[0]
+        assert centre.alignment == WD_ALIGN_PARAGRAPH.CENTER
 
     def test_header_logo(self, tmp_path: Path, monkeypatch) -> None:
         """A logo slot embeds an inline image at the configured width."""
@@ -489,10 +535,10 @@ class TestLayoutDOCXExport:
         assert section.top_margin.inches == pytest.approx(1.2, abs=0.02)
         assert section.header_distance == Inches(0.35)
 
-    def test_logo_flattened_onto_band(
+    def test_logo_alpha_preserved(
         self, tmp_path: Path, monkeypatch,
     ) -> None:
-        """A transparent PNG is flattened onto the shaded band colour."""
+        """A transparent PNG keeps its alpha channel (no flattening)."""
         logo = _make_transparent_logo(tmp_path / "logo.png")
         import bootleg_catalog.core.layout_docx_exporter as exporter
         monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
@@ -503,36 +549,46 @@ class TestLayoutDOCXExport:
                 center=LogoSlot(width_mm=15, logo_file="logo.png"),
             ),
         )
-        out = tmp_path / "logo_transparency.docx"
+        out = tmp_path / "logo_alpha.docx"
         export_layout_docx(doc_model, out)
         from PIL import Image
         with zipfile.ZipFile(out) as archive:
-            media = [
-                name for name in archive.namelist()
-                if name.startswith("word/media/")
-            ]
             data = next(
-                archive.read(name) for name in media
-                if Path(name).suffix.lower() == ".png"
+                archive.read(name)
+                for name in archive.namelist()
+                if name.startswith("word/media/")
+                and Path(name).suffix.lower() == ".png"
             )
         with Image.open(io.BytesIO(data)) as embedded:
-            # Word receives a plain RGB image with no alpha to mis-blend.
-            assert embedded.mode == "RGB"
-            # The formerly transparent border carries the band colour.
-            assert embedded.getpixel((0, 0)) == (243, 244, 246)
-            # The opaque artwork itself is untouched.
-            assert embedded.getpixel((32, 24)) == (200, 160, 40)
+            assert embedded.mode == "RGBA"
+            # Transparent padding was trimmed to the artwork.
+            assert embedded.size == (41, 29)
+
+    def test_logo_padding_trimmed(self, tmp_path: Path) -> None:
+        """Transparent padding is cropped so the visible art is centred."""
+        from PIL import Image, ImageDraw
+        logo = tmp_path / "padded.png"
+        img = Image.new("RGBA", (200, 100), (0, 0, 0, 0))
+        ImageDraw.Draw(img).rectangle(
+            (80, 20, 140, 80), fill=(175, 130, 46, 255),
+        )
+        img.save(logo, "PNG")
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        source, _foreground = exporter._prepare_band_logo(logo)
+        with Image.open(source) as embedded:
+            assert embedded.mode == "RGBA"
+            assert embedded.size == (61, 61)
 
     def test_logo_bytes_verbatim_when_no_icc(
         self, tmp_path: Path, monkeypatch,
     ) -> None:
-        """Without an ICC profile an unshaded PNG is embedded as-is."""
-        logo = _make_transparent_logo(tmp_path / "logo.png")
+        """An already-trimmed PNG without an ICC profile keeps its bytes."""
+        logo = _make_small_png(tmp_path / "logo.png")
         digest = hashlib.sha256(logo.read_bytes()).hexdigest()
         import bootleg_catalog.core.layout_docx_exporter as exporter
         monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
         doc_model = _make_document(
-            page_config=PageConfig(),
+            page_config=PageConfig(header_background_color="#f3f4f6"),
             header=HeaderConfig(
                 enabled=True,
                 center=LogoSlot(width_mm=15, logo_file="logo.png"),
@@ -548,24 +604,6 @@ class TestLayoutDOCXExport:
                 and name.endswith(".png")
             )
         assert hashlib.sha256(data).hexdigest() == digest
-
-    def test_prepare_band_logo_keeps_gold_core(self, tmp_path: Path) -> None:
-        """Flattening onto the band never shifts the opaque gold core."""
-        from PIL import Image, ImageDraw
-        logo = tmp_path / "gold.png"
-        gold = (175, 130, 46)  # #AF822E
-        img = Image.new("RGBA", (120, 80), (0, 0, 0, 0))
-        ImageDraw.Draw(img).rectangle((30, 20, 90, 60), fill=(*gold, 255))
-        img.save(logo, "PNG")
-        import bootleg_catalog.core.layout_docx_exporter as exporter
-        source, _foreground = exporter._prepare_band_logo(
-            logo, "#F3F4F6",
-        )
-        with Image.open(source) as embedded:
-            assert embedded.mode == "RGB"
-            centre = embedded.getpixel((60, 40))
-        for actual, expected in zip(centre, gold):
-            assert abs(actual - expected) <= 2
 
     def test_logo_srgb_converted(self, tmp_path: Path, monkeypatch) -> None:
         """An embedded ICC profile never survives into the DOCX media."""
@@ -693,7 +731,7 @@ class TestLayoutDOCXExport:
         )
         import docx
         doc = docx.Document(out)
-        nested = doc.tables[0].cell(0, 0).tables[0]
+        nested = _recording_body_cell(doc.tables[0]).tables[0]
         assert len(nested.rows) == 2
         assert len(nested.columns) == 3
 
@@ -710,7 +748,7 @@ class TestLayoutDOCXExport:
         import docx
         doc = docx.Document(out)
         assert len(doc.inline_shapes) == 3
-        nested = doc.tables[0].cell(0, 0).tables[0]
+        nested = _recording_body_cell(doc.tables[0]).tables[0]
         assert len(nested.rows) == 1
 
     def test_no_screenshot_token_no_images(self, tmp_path: Path) -> None:
@@ -726,7 +764,7 @@ class TestLayoutDOCXExport:
         import docx
         doc = docx.Document(out)
         assert len(doc.inline_shapes) == 0
-        assert doc.tables[0].cell(0, 0).tables == []
+        assert _recording_body_cell(doc.tables[0]).tables == []
 
     def test_image_cells_have_zero_margins(self, tmp_path: Path) -> None:
         """The nested image table has zero cell margins on every side."""
@@ -740,7 +778,7 @@ class TestLayoutDOCXExport:
         )
         import docx
         doc = docx.Document(out)
-        nested = doc.tables[0].cell(0, 0).tables[0]
+        nested = _recording_body_cell(doc.tables[0]).tables[0]
         cell_mar = nested._tbl.tblPr.find(qn("w:tblCellMar"))
         assert cell_mar is not None
         for edge in ("top", "left", "bottom", "right"):
@@ -760,7 +798,7 @@ class TestLayoutDOCXExport:
         )
         import docx
         doc = docx.Document(out)
-        nested = doc.tables[0].cell(0, 0).tables[0]
+        nested = _recording_body_cell(doc.tables[0]).tables[0]
         borders = nested._tbl.tblPr.find(qn("w:tblBorders"))
         assert borders is not None
         for edge in (
@@ -769,6 +807,48 @@ class TestLayoutDOCXExport:
             node = borders.find(qn(f"w:{edge}"))
             assert node is not None
             assert node.get(qn("w:val")) == "nil"
+
+    def test_image_table_no_gaps(self, tmp_path: Path) -> None:
+        """The photo grid is gapless: no margins, borders, spacing or fillers."""
+        images = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(3)]
+        rec = _image_recording(3)
+        doc_model = _make_document(recordings=[rec])
+        mapping = {"C:/media/shots.mkv": [str(p) for p in images]}
+        out = tmp_path / "nogaps.docx"
+        export_layout_docx(
+            doc_model, out, screenshot_paths_by_recording=mapping,
+        )
+        import docx
+        doc = docx.Document(out)
+        nested = _recording_body_cell(doc.tables[0]).tables[0]
+        tblPr = nested._tbl.tblPr
+        cell_mar = tblPr.find(qn("w:tblCellMar"))
+        assert cell_mar is not None
+        for edge in ("top", "left", "bottom", "right"):
+            assert cell_mar.find(qn(f"w:{edge}")).get(qn("w:w")) == "0"
+        borders = tblPr.find(qn("w:tblBorders"))
+        assert borders is not None
+        for edge in (
+            "top", "left", "bottom", "right", "insideH", "insideV",
+        ):
+            assert borders.find(qn(f"w:{edge}")).get(qn("w:val")) == "nil"
+        spacing = tblPr.find(qn("w:tblCellSpacing"))
+        assert spacing is not None
+        assert spacing.get(qn("w:w")) == "0"
+        layout = tblPr.find(qn("w:tblLayout"))
+        assert layout is not None
+        assert layout.get(qn("w:type")) == "fixed"
+        for row in nested.rows:
+            for grid_cell in row.cells:
+                paragraphs = grid_cell.paragraphs
+                assert len(paragraphs) == 1
+                assert paragraphs[0].text == ""
+                assert paragraphs[0]._p.findall(
+                    ".//" + qn("w:drawing"),
+                )
+                snap = paragraphs[0]._p.find(".//" + qn("w:snapToGrid"))
+                assert snap is not None
+                assert snap.get(qn("w:val")) == "0"
 
     def test_spacer_between_recordings(self, tmp_path: Path) -> None:
         """Exactly one 6 pt spacer paragraph sits between recordings."""
@@ -822,7 +902,7 @@ class TestLayoutDOCXExport:
         )
         import docx
         doc = docx.Document(out)
-        cell = doc.tables[0].cell(0, 0)
+        cell = _recording_body_cell(doc.tables[0])
         paragraphs = list(cell.paragraphs)
         for grid in cell.tables:
             for row in grid.rows:
@@ -848,7 +928,7 @@ class TestLayoutDOCXExport:
         )
         import docx
         doc = docx.Document(out)
-        cell = doc.tables[0].cell(0, 0)
+        cell = _recording_body_cell(doc.tables[0])
         parent_shd = cell._tc.tcPr.find(qn("w:shd"))
         assert parent_shd is not None
         parent_fill = parent_shd.get(qn("w:fill"))
@@ -895,8 +975,61 @@ class TestLayoutDOCXExport:
         separator = between[0]
         assert separator.tag == qn("w:p")
         text = "".join(t.text or "" for t in separator.iter(qn("w:t")))
-        assert text == "\u2500"
-        assert separator.find(".//" + qn("w:sz")) is None
+        assert text == ""
+        bottom = separator.find(
+            ".//" + qn("w:pBdr") + "/" + qn("w:bottom")
+        )
+        assert bottom is not None
+        assert bottom.get(qn("w:val")) == "single"
+        assert bottom.get(qn("w:sz")) == "6"
+        assert bottom.get(qn("w:color")) == "999999"
+
+    def test_separator_is_paragraph_border(self, tmp_path: Path) -> None:
+        """The show separator is a thin grey paragraph bottom border."""
+        rec1 = _make_resolved_recording(source_path="C:/media/a.mkv")
+        rec2 = _make_resolved_recording(source_path="C:/media/b.mkv")
+        section1 = ResolvedShowSection(
+            show_name="Show 1",
+            header_lines=[
+                ResolvedLine(elements=[ResolvedElement(text="Show 1")]),
+            ],
+            recordings=[rec1],
+        )
+        section2 = ResolvedShowSection(
+            show_name="Show 2",
+            header_lines=[
+                ResolvedLine(elements=[ResolvedElement(text="Show 2")]),
+            ],
+            recordings=[rec2],
+        )
+        doc_model = ResolvedExportDocument(
+            layout=_make_layout(),
+            show_sections=[section1, section2],
+            separator="\u2500",
+        )
+        out = tmp_path / "sep_border.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        body = list(doc.element.body)
+        table_indexes = [
+            i for i, child in enumerate(body) if child.tag == qn("w:tbl")
+        ]
+        separator = body[table_indexes[0] + 1]
+        assert separator.tag == qn("w:p")
+        text = "".join(t.text or "" for t in separator.iter(qn("w:t")))
+        assert text == ""
+        bottom = separator.find(
+            ".//" + qn("w:pBdr") + "/" + qn("w:bottom")
+        )
+        assert bottom is not None
+        assert bottom.get(qn("w:val")) == "single"
+        assert bottom.get(qn("w:sz")) == "6"
+        assert bottom.get(qn("w:space")) == "1"
+        assert bottom.get(qn("w:color")) == "999999"
+        spacing = separator.find(".//" + qn("w:spacing"))
+        assert spacing.get(qn("w:before")) == "120"
+        assert spacing.get(qn("w:after")) == "120"
 
     def test_gray_background_applied(self, tmp_path: Path) -> None:
         """text_background_color becomes a w:shd cell fill."""
@@ -921,14 +1054,43 @@ class TestLayoutDOCXExport:
         assert trPr is not None
         assert trPr.find(qn("w:cantSplit")) is not None
 
+    def test_header_body_separate_rows(self, tmp_path: Path) -> None:
+        """Show header, spacer and body are three distinct table rows."""
+        doc_model = _make_document(
+            page_config=PageConfig(
+                show_header_background_color="#f3f4f6",
+                text_background_color="#f3f4f6",
+            ),
+        )
+        out = tmp_path / "split_rows.docx"
+        export_layout_docx(doc_model, out)
+        import docx
+        doc = docx.Document(out)
+        table = doc.tables[0]
+        assert len(table.rows) == 3
+        fills = []
+        for row in table.rows:
+            shd = row.cells[0]._tc.tcPr.find(qn("w:shd"))
+            fills.append(None if shd is None else shd.get(qn("w:fill")))
+        assert fills == ["f3f4f6", None, "f3f4f6"]
+        assert table.rows[1].height.inches == pytest.approx(
+            4.0 / 72.0, abs=0.01,
+        )
+        assert "Test Show" in table.rows[0].cells[0].text
+        assert "2:00:00" in table.rows[2].cells[0].text
+
     def test_keep_with_next(self, tmp_path: Path) -> None:
         """All in-cell paragraphs but the last have keep_with_next set."""
-        doc_model = _make_document()
+        rec = _make_resolved_recording(lines=[
+            ResolvedLine(elements=[ResolvedElement(text="line one")]),
+            ResolvedLine(elements=[ResolvedElement(text="line two")]),
+        ])
+        doc_model = _make_document(recordings=[rec])
         out = tmp_path / "keep.docx"
         export_layout_docx(doc_model, out)
         import docx
         doc = docx.Document(out)
-        paragraphs = list(doc.tables[0].cell(0, 0).paragraphs)
+        paragraphs = list(_recording_body_cell(doc.tables[0]).paragraphs)
         assert len(paragraphs) >= 2
         assert all(
             p.paragraph_format.keep_with_next is True

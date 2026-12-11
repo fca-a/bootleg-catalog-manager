@@ -180,15 +180,84 @@ def _hex_luminance(background: str | None) -> float | None:
     return 0.299 * red + 0.587 * green + 0.114 * blue
 
 
-def _prepare_band_logo(path):
+def _parse_hex_rgb(background: str | None) -> tuple[int, int, int] | None:
+    """Parse a ``#RRGGBB`` colour into an RGB tuple, or ``None``."""
+    hex_color = (background or "").lstrip("#")
+    if len(hex_color) != 6:
+        return None
+    try:
+        return tuple(
+            int(hex_color[index:index + 2], 16) for index in (0, 2, 4)
+        )
+    except ValueError:
+        return None
+
+
+def _gold_core_coords(img) -> list[tuple[int, int]]:
+    """Coordinates of warm, fully opaque pixels (a logo's gold core).
+
+    Warm pixels are those with ``R > G > B`` and a red/blue spread of at
+    least 40; if the artwork has no such pixel, every fully opaque pixel
+    is used so the measurement still works for arbitrary logos.
+    """
+    rgba = img.convert("RGBA")
+    width, height = rgba.size
+    step = max(1, min(width, height) // 128)
+    warm: list[tuple[int, int]] = []
+    opaque: list[tuple[int, int]] = []
+    for y in range(0, height, step):
+        for x in range(0, width, step):
+            red, green, blue, alpha = rgba.getpixel((x, y))
+            if alpha < 255:
+                continue
+            opaque.append((x, y))
+            if red > green > blue and (red - blue) >= 40:
+                warm.append((x, y))
+    return warm or opaque
+
+
+def _mean_rgb_at(
+    img, coords: list[tuple[int, int]],
+) -> tuple[float, float, float] | None:
+    """Mean RGB of *img* sampled at *coords*, or ``None`` when empty."""
+    if not coords:
+        return None
+    rgb = img.convert("RGB")
+    red = green = blue = 0
+    for x, y in coords:
+        pixel = rgb.getpixel((x, y))
+        red += pixel[0]
+        green += pixel[1]
+        blue += pixel[2]
+    count = len(coords)
+    return (red / count, green / count, blue / count)
+
+
+def _flatten_logo(img, background: str | None):
+    """Composite an alpha-carrying logo onto a solid band colour.
+
+    Returns an ``RGB`` image, or ``None`` when no valid background colour
+    is available and the alpha channel must be kept.
+    """
+    rgb = _parse_hex_rgb(background)
+    if rgb is None:
+        return None
+    rgba = img.convert("RGBA")
+    layer = Image.new("RGBA", rgba.size, (*rgb, 255))
+    return Image.alpha_composite(layer, rgba).convert("RGB")
+
+
+def _prepare_band_logo(path, background: str | None = None):
     """Return ``(picture_source, foreground_luminance)`` for a logo.
 
     PNGs carrying an ICC profile are converted to sRGB so Word sees the
-    same gamut as Qt, with the alpha channel preserved.  When no ICC
-    profile is present — or conversion fails — the original path is
-    returned so its bytes are embedded verbatim.  Transparency is never
-    flattened: Word composites it against the band, exactly like the PDF
-    renderer.
+    same gamut as Qt.  Transparent logos placed on a shaded band are
+    flattened onto that band colour, because Word's own alpha compositing
+    differs from Qt's and makes semi-transparent edges look washed out.
+    The composited RGB image is embedded as a plain PNG, so Word has no
+    alpha left to mis-blend.  On an unshaded (transparent) band the alpha
+    channel is preserved.  Without an ICC profile, untouched logos are
+    embedded byte-verbatim.
     """
     if Path(path).suffix.lower() != ".png":
         return str(path), None
@@ -204,32 +273,66 @@ def _prepare_band_logo(path):
         img.mode in ("RGBA", "LA")
         or "transparency" in info
     )
-    icc_bytes = info.get("icc_profile")
-    if not icc_bytes:
-        return str(path), (
-            _average_foreground_luminance(img) if has_alpha else None
-        )
-
-    try:
-        source_profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_bytes))
-        srgb_profile = ImageCms.createProfile("sRGB")
-        img = ImageCms.profileToProfile(
-            img,
-            source_profile,
-            srgb_profile,
-            outputMode="RGBA" if has_alpha else "RGB",
-        )
-    except Exception:
-        # Unsupported or mismatched profile: embed the original untouched.
-        return str(path), (
-            _average_foreground_luminance(img) if has_alpha else None
-        )
-
-    img.info.pop("icc_profile", None)
-    has_alpha = img.mode in ("RGBA", "LA")
     foreground = (
         _average_foreground_luminance(img) if has_alpha else None
     )
+    converted = False
+    icc_bytes = info.get("icc_profile")
+    if icc_bytes:
+        try:
+            source_profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_bytes))
+            srgb_profile = ImageCms.createProfile("sRGB")
+            img = ImageCms.profileToProfile(
+                img,
+                source_profile,
+                srgb_profile,
+                outputMode="RGBA" if has_alpha else "RGB",
+            )
+        except Exception:
+            # Unsupported or mismatched profile: embed the original
+            # untouched bytes.
+            img = None
+        if img is None:
+            return str(path), foreground
+        img.info.pop("icc_profile", None)
+        has_alpha = img.mode in ("RGBA", "LA")
+        converted = True
+
+    # Opaque logo: nothing to composite.
+    if not has_alpha:
+        if not converted:
+            return str(path), None
+        buffer = io.BytesIO()
+        img.save(buffer, "PNG")
+        buffer.seek(0)
+        return buffer, None
+
+    # Transparent logo on a shaded band: flatten onto the band colour so
+    # Word never has to composite alpha itself.
+    if background is not None:
+        coords = _gold_core_coords(img)
+        before = _mean_rgb_at(img, coords)
+        flattened = _flatten_logo(img, background)
+        if flattened is not None:
+            after = _mean_rgb_at(flattened, coords)
+            if before is not None and after is not None:
+                shift = tuple(
+                    abs(a - b) for a, b in zip(before, after)
+                )
+                if max(shift) > 2.0:
+                    logger.warning(
+                        "Logo '%s' core colour shifted by "
+                        "%.1f/%.1f/%.1f RGB while flattening onto %s.",
+                        Path(path).name, *shift, background,
+                    )
+            buffer = io.BytesIO()
+            flattened.save(buffer, "PNG")
+            buffer.seek(0)
+            return buffer, foreground
+
+    # Unshaded band: keep the (possibly sRGB-converted) alpha image.
+    if not converted:
+        return str(path), foreground
     buffer = io.BytesIO()
     img.save(buffer, "PNG")
     buffer.seek(0)
@@ -361,7 +464,7 @@ def _render_band(
                 ) + _BAND_TEXT_PADDING_IN,
             )
             continue
-        logo_source, foreground = _prepare_band_logo(payload)
+        logo_source, foreground = _prepare_band_logo(payload, background)
         if background and foreground is not None:
             band = _hex_luminance(background)
             if band is not None and abs(foreground - band) < 0.2 * 255:

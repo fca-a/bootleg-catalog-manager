@@ -489,10 +489,10 @@ class TestLayoutDOCXExport:
         assert section.top_margin.inches == pytest.approx(1.2, abs=0.02)
         assert section.header_distance == Inches(0.35)
 
-    def test_logo_transparency_preserved(
+    def test_logo_flattened_onto_band(
         self, tmp_path: Path, monkeypatch,
     ) -> None:
-        """A transparent PNG keeps its alpha channel on a shaded band."""
+        """A transparent PNG is flattened onto the shaded band colour."""
         logo = _make_transparent_logo(tmp_path / "logo.png")
         import bootleg_catalog.core.layout_docx_exporter as exporter
         monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
@@ -516,18 +516,23 @@ class TestLayoutDOCXExport:
                 if Path(name).suffix.lower() == ".png"
             )
         with Image.open(io.BytesIO(data)) as embedded:
-            assert embedded.mode == "RGBA"
+            # Word receives a plain RGB image with no alpha to mis-blend.
+            assert embedded.mode == "RGB"
+            # The formerly transparent border carries the band colour.
+            assert embedded.getpixel((0, 0)) == (243, 244, 246)
+            # The opaque artwork itself is untouched.
+            assert embedded.getpixel((32, 24)) == (200, 160, 40)
 
     def test_logo_bytes_verbatim_when_no_icc(
         self, tmp_path: Path, monkeypatch,
     ) -> None:
-        """Without an ICC profile the source PNG bytes are embedded as-is."""
+        """Without an ICC profile an unshaded PNG is embedded as-is."""
         logo = _make_transparent_logo(tmp_path / "logo.png")
         digest = hashlib.sha256(logo.read_bytes()).hexdigest()
         import bootleg_catalog.core.layout_docx_exporter as exporter
         monkeypatch.setattr(exporter, "resolve_logo_slot", lambda slot: logo)
         doc_model = _make_document(
-            page_config=PageConfig(header_background_color="#f3f4f6"),
+            page_config=PageConfig(),
             header=HeaderConfig(
                 enabled=True,
                 center=LogoSlot(width_mm=15, logo_file="logo.png"),
@@ -543,6 +548,24 @@ class TestLayoutDOCXExport:
                 and name.endswith(".png")
             )
         assert hashlib.sha256(data).hexdigest() == digest
+
+    def test_prepare_band_logo_keeps_gold_core(self, tmp_path: Path) -> None:
+        """Flattening onto the band never shifts the opaque gold core."""
+        from PIL import Image, ImageDraw
+        logo = tmp_path / "gold.png"
+        gold = (175, 130, 46)  # #AF822E
+        img = Image.new("RGBA", (120, 80), (0, 0, 0, 0))
+        ImageDraw.Draw(img).rectangle((30, 20, 90, 60), fill=(*gold, 255))
+        img.save(logo, "PNG")
+        import bootleg_catalog.core.layout_docx_exporter as exporter
+        source, _foreground = exporter._prepare_band_logo(
+            logo, "#F3F4F6",
+        )
+        with Image.open(source) as embedded:
+            assert embedded.mode == "RGB"
+            centre = embedded.getpixel((60, 40))
+        for actual, expected in zip(centre, gold):
+            assert abs(actual - expected) <= 2
 
     def test_logo_srgb_converted(self, tmp_path: Path, monkeypatch) -> None:
         """An embedded ICC profile never survives into the DOCX media."""

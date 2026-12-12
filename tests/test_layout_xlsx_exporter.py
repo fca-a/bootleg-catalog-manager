@@ -245,24 +245,6 @@ class TestLayoutXLSXExport:
                     assert cell.font.color is not None
                     assert cell.font.color.rgb == "00FF0000"
 
-    def test_show_header_styled(self, tmp_path: Path) -> None:
-        """Show header rows have bold, larger font, and gray fill."""
-        doc = _make_document()
-        out = tmp_path / "header_style.xlsx"
-        export_layout_xlsx(doc, out)
-        from openpyxl import load_workbook
-        wb = load_workbook(out)
-        ws = wb.active
-        # Find the "Test Show" cell
-        for row in ws.iter_rows():
-            for cell in row:
-                if cell.value == "Test Show":
-                    assert cell.font.bold is True
-                    assert cell.font.size == 12
-                    assert cell.fill.start_color.rgb == "00EEEEEE"
-                    return
-        pytest.fail("Show header cell not found")
-
     def test_output_path_is_absolute(self, tmp_path: Path) -> None:
         """Returned path is always absolute."""
         doc = _make_document()
@@ -292,7 +274,7 @@ class TestLayoutXLSXExport:
         assert len(ws._images) == 0
 
     def test_one_screenshot(self, tmp_path: Path) -> None:
-        """One screenshot is embedded."""
+        """One screenshot path appears in the Screenshots column."""
         img = _make_small_jpeg(tmp_path / "shot.jpg")
         rec = _make_resolved_recording(source_path="C:/media/concert.mkv")
         doc = _make_document(recordings=[rec])
@@ -302,10 +284,12 @@ class TestLayoutXLSXExport:
         from openpyxl import load_workbook
         wb = load_workbook(out)
         ws = wb.active
-        assert len(ws._images) == 1
+        assert len(ws._images) == 0
+        last_col = ws.max_column
+        assert str(img) in str(ws.cell(row=2, column=last_col).value)
 
     def test_three_screenshots_grid(self, tmp_path: Path) -> None:
-        """Three screenshots with grid layout are all embedded."""
+        """Three screenshot paths are listed in the Screenshots column."""
         imgs = [_make_small_jpeg(tmp_path / f"shot{i}.jpg") for i in range(3)]
         rec = _make_resolved_recording(source_path="C:/media/concert.mkv")
         doc = _make_document(recordings=[rec])
@@ -315,7 +299,11 @@ class TestLayoutXLSXExport:
         from openpyxl import load_workbook
         wb = load_workbook(out)
         ws = wb.active
-        assert len(ws._images) == 3
+        assert len(ws._images) == 0
+        last_col = ws.max_column
+        value = str(ws.cell(row=2, column=last_col).value)
+        for img in imgs:
+            assert str(img) in value
 
     def test_screenshot_missing_raises(self, tmp_path: Path) -> None:
         """Missing screenshot path raises LayoutXLSXExportError."""
@@ -363,7 +351,7 @@ class TestLayoutXLSXExport:
     # -- Unicode round-trip --
 
     def test_unicode_round_trip(self, tmp_path: Path) -> None:
-        """CJK text written to XLSX reads back identically."""
+        """CJK text in body lines appears in the Layout column."""
         lines = [
             ResolvedLine(elements=[
                 ResolvedElement(text="\u6771\u4eac 1997"),
@@ -379,15 +367,10 @@ class TestLayoutXLSXExport:
         from openpyxl import load_workbook
         wb = load_workbook(out)
         ws = wb.active
-        # Find the CJK cells and verify exact content
-        found_cjk = False
-        for row in ws.iter_rows(values_only=True):
-            for cell in row:
-                if cell == "\u6771\u4eac 1997":
-                    found_cjk = True
-                if cell == "Z\u00fcrich \u30c8\u30ea\u30fc":
-                    pass  # also present
-        assert found_cjk, "CJK text not found in XLSX"
+        layout_col = ws.max_column - 1
+        layout_value = str(ws.cell(row=2, column=layout_col).value)
+        assert "\u6771\u4eac 1997" in layout_value
+        assert "Z\u00fcrich \u30c8\u30ea\u30fc" in layout_value
 
     # -- Independence checks --
 

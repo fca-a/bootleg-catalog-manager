@@ -19,6 +19,7 @@ WYSIWYG with the PDF/XLSX exporters, which paginate for real.
 
 from __future__ import annotations
 
+import logging
 import re
 from html import escape
 from pathlib import Path
@@ -59,6 +60,9 @@ from bootleg_catalog.models.resolved_export import (
     ResolvedRecording,
 )
 from bootleg_catalog.ui.theme import current_theme, theme_notifier
+
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -540,6 +544,12 @@ class PreviewWidget(QWidget):
         # Slot id -> source image path chosen but not yet copied to the
         # library by LayoutManager.save().
         self._pending_logos: dict[str, Path] = {}
+        # Screenshot/logo pixmaps cached by (path, mtime, size) so a
+        # rebuild never re-decodes unchanged images from disk.  The
+        # byte budget bounds retained decoded RGBA memory.
+        self._pixmap_cache: dict[tuple[str, float, int], QPixmap] = {}
+        self._pixmap_cache_bytes: int = 0
+        self._pixmap_cache_limit: int = 400 * 1024 * 1024  # 400 MB
 
         # The page metaphor: the page is always white with black text,
         # while the desk around it follows the active application theme.
@@ -856,6 +866,49 @@ class PreviewWidget(QWidget):
         _render_line(self._page, line, font=font, bg_hex=bg_hex)  # type: ignore[arg-type]
         self._cursor += height + _ROW_GAP_PX
 
+    def _load_pixmap(self, path: str) -> QPixmap:
+        """Load a pixmap from disk, cached by (path, mtime, size).
+
+        The mtime+size key means a re-generated screenshot (different
+        content, same path) invalidates its cached entry automatically.
+        A missing or unreadable file returns a null QPixmap.
+        """
+        try:
+            st = Path(path).stat()
+        except OSError:
+            return QPixmap()
+        key = (str(path), st.st_mtime, st.st_size)
+        cached = self._pixmap_cache.get(key)
+        if cached is not None:
+            return cached
+        pix = QPixmap(str(path))
+        if not pix.isNull():
+            pix_bytes = pix.width() * pix.height() * 4
+            if pix_bytes > self._pixmap_cache_limit:
+                logger.debug(
+                    "Pixmap '%s' needs %d bytes, above the %d-byte cache "
+                    "limit; caching it anyway.",
+                    path, pix_bytes, self._pixmap_cache_limit,
+                )
+            self._pixmap_cache[key] = pix
+            self._pixmap_cache_bytes += pix_bytes
+            # FIFO byte-budget eviction: drop oldest entries until back
+            # under the limit, never the entry just inserted.
+            while (
+                self._pixmap_cache_bytes > self._pixmap_cache_limit
+                and len(self._pixmap_cache) > 1
+            ):
+                oldest_key = next(
+                    cached_key
+                    for cached_key in self._pixmap_cache
+                    if cached_key != key
+                )
+                oldest = self._pixmap_cache.pop(oldest_key)
+                self._pixmap_cache_bytes -= (
+                    oldest.width() * oldest.height() * 4
+                )
+        return pix
+
     def _flow_screenshot_element(self, elem: ResolvedElement) -> None:
         """Render one inline [Screenshot:N] block.
 
@@ -873,7 +926,7 @@ class PreviewWidget(QWidget):
         )
         cells: list[QPixmap | None] = []
         for path in paths[:n]:
-            pix = QPixmap(path)
+            pix = self._load_pixmap(path)
             cells.append(pix if not pix.isNull() else None)
         cells.extend([None] * (n - len(cells)))
         if not cells:
@@ -1202,7 +1255,7 @@ class PreviewWidget(QWidget):
             pixmap = QPixmap()
             if path is not None:
                 try:
-                    loaded = QPixmap(str(path))
+                    loaded = self._load_pixmap(str(path))
                     if not loaded.isNull():
                         pixmap = loaded.scaledToWidth(
                             target_w,

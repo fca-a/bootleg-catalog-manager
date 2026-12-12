@@ -544,12 +544,19 @@ class PreviewWidget(QWidget):
         # Slot id -> source image path chosen but not yet copied to the
         # library by LayoutManager.save().
         self._pending_logos: dict[str, Path] = {}
-        # Screenshot/logo pixmaps cached by (path, mtime, size) so a
-        # rebuild never re-decodes unchanged images from disk.  The
-        # byte budget bounds retained decoded RGBA memory.
-        self._pixmap_cache: dict[tuple[str, float, int], QPixmap] = {}
-        self._pixmap_cache_bytes: int = 0
-        self._pixmap_cache_limit: int = 400 * 1024 * 1024  # 400 MB
+        # Two-level image cache: full-resolution sources keyed by
+        # (path, mtime, size) so a zoom change never re-decodes from
+        # disk, and already-scaled pixmaps keyed by
+        # (path, mtime, size, target_w, target_h) so revisiting a zoom
+        # level is instant.  Byte budgets bound retained RGBA memory.
+        self._source_cache: dict[tuple[str, float, int], QPixmap] = {}
+        self._source_cache_bytes: int = 0
+        self._source_cache_limit: int = 100 * 1024 * 1024  # 100 MB
+        self._scaled_cache: dict[
+            tuple[str, float, int, int, int], QPixmap
+        ] = {}
+        self._scaled_cache_bytes: int = 0
+        self._scaled_cache_limit: int = 300 * 1024 * 1024  # 300 MB
 
         # The page metaphor: the page is always white with black text,
         # while the desk around it follows the active application theme.
@@ -866,48 +873,77 @@ class PreviewWidget(QWidget):
         _render_line(self._page, line, font=font, bg_hex=bg_hex)  # type: ignore[arg-type]
         self._cursor += height + _ROW_GAP_PX
 
-    def _load_pixmap(self, path: str) -> QPixmap:
-        """Load a pixmap from disk, cached by (path, mtime, size).
+    def _evict_cache(
+        self,
+        cache: dict,
+        bytes_attr: str,
+        limit: int,
+        keep_key: tuple,
+    ) -> None:
+        """FIFO-evict *cache* until its tracked bytes fit *limit*.
 
-        The mtime+size key means a re-generated screenshot (different
-        content, same path) invalidates its cached entry automatically.
-        A missing or unreadable file returns a null QPixmap.
+        The entry just inserted (*keep_key*) is never evicted, so a
+        single image larger than the budget is still cached.
+        """
+        total = getattr(self, bytes_attr)
+        while total > limit and len(cache) > 1:
+            oldest_key = next(k for k in cache if k != keep_key)
+            oldest = cache.pop(oldest_key)
+            total -= oldest.width() * oldest.height() * 4
+        setattr(self, bytes_attr, total)
+
+    def _load_pixmap(self, path: str, max_w: int, max_h: int) -> QPixmap:
+        """Load a pixmap scaled to fit ``max_w x max_h``, cached.
+
+        Sources are cached by (path, mtime, size) and scaled pixmaps by
+        (path, mtime, size, max_w, max_h).  A zoom change therefore
+        re-scales from the in-memory source instead of re-decoding the
+        file, and revisiting a zoom level is an instant cache hit.  A
+        missing or unreadable file returns a null QPixmap.
         """
         try:
             st = Path(path).stat()
         except OSError:
             return QPixmap()
-        key = (str(path), st.st_mtime, st.st_size)
-        cached = self._pixmap_cache.get(key)
+        path_key = (str(path), st.st_mtime, st.st_size)
+        scaled_key = (path_key[0], path_key[1], path_key[2], max_w, max_h)
+        cached = self._scaled_cache.get(scaled_key)
         if cached is not None:
             return cached
-        pix = QPixmap(str(path))
-        if not pix.isNull():
-            pix_bytes = pix.width() * pix.height() * 4
-            if pix_bytes > self._pixmap_cache_limit:
+
+        source = self._source_cache.get(path_key)
+        if source is None:
+            source = QPixmap(str(path))
+            if source.isNull():
+                return source
+            source_bytes = source.width() * source.height() * 4
+            if source_bytes > self._source_cache_limit:
                 logger.debug(
-                    "Pixmap '%s' needs %d bytes, above the %d-byte cache "
-                    "limit; caching it anyway.",
-                    path, pix_bytes, self._pixmap_cache_limit,
+                    "Source pixmap '%s' needs %d bytes, above the %d-byte "
+                    "source-cache limit; caching it anyway.",
+                    path, source_bytes, self._source_cache_limit,
                 )
-            self._pixmap_cache[key] = pix
-            self._pixmap_cache_bytes += pix_bytes
-            # FIFO byte-budget eviction: drop oldest entries until back
-            # under the limit, never the entry just inserted.
-            while (
-                self._pixmap_cache_bytes > self._pixmap_cache_limit
-                and len(self._pixmap_cache) > 1
-            ):
-                oldest_key = next(
-                    cached_key
-                    for cached_key in self._pixmap_cache
-                    if cached_key != key
-                )
-                oldest = self._pixmap_cache.pop(oldest_key)
-                self._pixmap_cache_bytes -= (
-                    oldest.width() * oldest.height() * 4
-                )
-        return pix
+            self._source_cache[path_key] = source
+            self._source_cache_bytes += source_bytes
+            self._evict_cache(
+                self._source_cache, "_source_cache_bytes",
+                self._source_cache_limit, path_key,
+            )
+
+        scaled = source.scaled(
+            max(1, max_w), max(1, max_h),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        if scaled.isNull():
+            scaled = source
+        self._scaled_cache[scaled_key] = scaled
+        self._scaled_cache_bytes += scaled.width() * scaled.height() * 4
+        self._evict_cache(
+            self._scaled_cache, "_scaled_cache_bytes",
+            self._scaled_cache_limit, scaled_key,
+        )
+        return scaled
 
     def _flow_screenshot_element(self, elem: ResolvedElement) -> None:
         """Render one inline [Screenshot:N] block.
@@ -924,12 +960,7 @@ class PreviewWidget(QWidget):
             if self._active_recording is not None
             else []
         )
-        cells: list[QPixmap | None] = []
-        for path in paths[:n]:
-            pix = self._load_pixmap(path)
-            cells.append(pix if not pix.isNull() else None)
-        cells.extend([None] * (n - len(cells)))
-        if not cells:
+        if n <= 0:
             return
 
         max_w = max(1, round(config.max_width_px * self._scale))
@@ -937,8 +968,8 @@ class PreviewWidget(QWidget):
         # Grid column count; configs predating photos_per_row
         # fall back to the documented default of 3.
         grid_cols = getattr(config, "photos_per_row", _SCREENSHOT_GRID_COLUMNS)
-        cols = grid_cols if config.layout == "grid" else len(cells)
-        cols = max(1, min(cols, len(cells)))
+        cols = grid_cols if config.layout == "grid" else n
+        cols = max(1, min(cols, n))
         # The configured gap (L15.9.3) is what the row layout uses, so
         # the cells are sized around it too.
         gap_px = config.spacing_px
@@ -950,6 +981,12 @@ class PreviewWidget(QWidget):
             ),
         )
 
+        cells: list[QPixmap | None] = []
+        for path in paths[:n]:
+            pix = self._load_pixmap(path, cell_w, max_h)
+            cells.append(pix if not pix.isNull() else None)
+        cells.extend([None] * (n - len(cells)))
+
         for row_start in range(0, len(cells), cols):
             chunk = cells[row_start:row_start + cols]
             scaled: list[QPixmap | None] = []
@@ -959,15 +996,8 @@ class PreviewWidget(QWidget):
                     scaled.append(None)
                     heights.append(max_h)
                     continue
-                w, h = _fit_pixmap_dims(pix.width(), pix.height(), cell_w, max_h)
-                scaled.append(
-                    pix.scaled(
-                        w, h,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                )
-                heights.append(h)
+                scaled.append(pix)
+                heights.append(pix.height())
             row_h = max(1, max(heights))
             self._ensure_room(row_h + _ROW_GAP_PX)
             self._add_screenshot_row(scaled, cell_w, row_h)
@@ -1255,12 +1285,11 @@ class PreviewWidget(QWidget):
             pixmap = QPixmap()
             if path is not None:
                 try:
-                    loaded = self._load_pixmap(str(path))
+                    loaded = self._load_pixmap(
+                        str(path), target_w, 10**6,
+                    )
                     if not loaded.isNull():
-                        pixmap = loaded.scaledToWidth(
-                            target_w,
-                            Qt.TransformationMode.SmoothTransformation,
-                        )
+                        pixmap = loaded
                 except Exception:
                     pixmap = QPixmap()      # unreadable → placeholder
             if not pixmap.isNull():

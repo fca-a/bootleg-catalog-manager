@@ -457,14 +457,14 @@ class TestPreviewWidget:
         img = _make_png(tmp_path / "shot.png")
         widget = PreviewWidget()
         with patch.object(mod, "QPixmap", wraps=QPixmap) as ctor:
-            first = widget._load_pixmap(str(img))
-            second = widget._load_pixmap(str(img))
+            first = widget._load_pixmap(str(img), 200, 200)
+            second = widget._load_pixmap(str(img), 200, 200)
             assert not first.isNull()
             assert not second.isNull()
             assert ctor.call_count == 1
             st = img.stat()
             os.utime(img, (st.st_atime, st.st_mtime + 2))
-            third = widget._load_pixmap(str(img))
+            third = widget._load_pixmap(str(img), 200, 200)
             assert not third.isNull()
             assert ctor.call_count == 2
 
@@ -490,19 +490,25 @@ class TestPreviewWidget:
             def isNull(self) -> bool:
                 return False
 
+            def scaled(self, *_args) -> "FakePixmap":
+                return FakePixmap()
+
         widget = PreviewWidget()
-        widget._pixmap_cache_limit = 10 * 1024 * 1024  # holds two 4 MB
+        widget._scaled_cache_limit = 10 * 1024 * 1024  # holds two 4 MB
         with patch.object(mod, "QPixmap", FakePixmap):
             for path in paths:
-                widget._load_pixmap(path)
+                widget._load_pixmap(path, 1000, 1000)
                 assert (
-                    widget._pixmap_cache_bytes
-                    <= widget._pixmap_cache_limit
+                    widget._scaled_cache_bytes
+                    <= widget._scaled_cache_limit
                 )
-        assert len(widget._pixmap_cache) == 2
+        assert len(widget._scaled_cache) == 2
         newest_stat = Path(paths[-1]).stat()
-        newest_key = (paths[-1], newest_stat.st_mtime, newest_stat.st_size)
-        assert newest_key in widget._pixmap_cache
+        newest_key = (
+            paths[-1], newest_stat.st_mtime, newest_stat.st_size,
+            1000, 1000,
+        )
+        assert newest_key in widget._scaled_cache
 
     def test_pixmap_cache_single_oversize_kept(
         self, qt_app, tmp_path: Path,
@@ -525,13 +531,47 @@ class TestPreviewWidget:
             def isNull(self) -> bool:
                 return False
 
+            def scaled(self, *_args) -> "BigPixmap":
+                return BigPixmap()
+
         widget = PreviewWidget()
-        widget._pixmap_cache_limit = 1024 * 1024
+        widget._scaled_cache_limit = 1024 * 1024
         with patch.object(mod, "QPixmap", BigPixmap):
-            pix = widget._load_pixmap(str(huge))
+            pix = widget._load_pixmap(str(huge), 1000, 1000)
         assert not pix.isNull()
-        assert widget._pixmap_cache_bytes == 10000 * 10000 * 4
-        assert widget._pixmap_cache_bytes > widget._pixmap_cache_limit
+        assert widget._scaled_cache_bytes == 10000 * 10000 * 4
+        assert widget._scaled_cache_bytes > widget._scaled_cache_limit
+
+    def test_scaled_cache_hit_after_zoom_change(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        """Loading at the same target size is an instant scaled hit."""
+        from PySide6.QtGui import QPixmap
+        import bootleg_catalog.ui.widgets.export_preview_widget as mod
+        img = _make_png(tmp_path / "shot.png")
+        widget = PreviewWidget()
+        with patch.object(mod, "QPixmap", wraps=QPixmap) as ctor:
+            first = widget._load_pixmap(str(img), 120, 120)
+            second = widget._load_pixmap(str(img), 120, 120)
+        assert not first.isNull()
+        assert not second.isNull()
+        assert ctor.call_count == 1
+
+    def test_zoom_change_reuses_source_cache(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        """A new target size re-scales from the cached source, no re-decode."""
+        from PySide6.QtGui import QPixmap
+        import bootleg_catalog.ui.widgets.export_preview_widget as mod
+        img = _make_png(tmp_path / "shot.png")
+        widget = PreviewWidget()
+        with patch.object(mod, "QPixmap", wraps=QPixmap) as ctor:
+            first = widget._load_pixmap(str(img), 120, 120)
+            second = widget._load_pixmap(str(img), 100, 120)
+        assert not first.isNull()
+        assert not second.isNull()
+        assert ctor.call_count == 1
+        assert second.width() <= 100
 
     def test_rebuild_reuses_layout_and_does_not_leak_widgets(self, qt_app) -> None:
         """Repeated rebuilds reuse one layout and never orphan top-level widgets."""

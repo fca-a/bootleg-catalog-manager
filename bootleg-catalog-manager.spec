@@ -1,11 +1,27 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for Bootleg Catalog Manager 1.0.0.
+"""PyInstaller spec for Bootleg Catalog Manager.
 
 Build command:
     pyinstaller bootleg-catalog-manager.spec
 
-Output: dist/bootleg-catalog-manager/bootleg-catalog-manager.exe
+Output: dist/bootleg-catalog-manager/ (bootleg-catalog-manager.exe on
+Windows, a .app bundle on macOS, a folder on Linux).
 """
+
+import sys
+from pathlib import Path
+
+# Platform-specific application icon.  The .icns was generated from the
+# 256x256 bcm-icon.png with Pillow (Image.save(..., format="ICNS"));
+# regenerate it from the PNG if the artwork changes.  On macOS,
+# `iconutil -c icns icon.iconset/` works too.  A missing file must never
+# break the build: pass icon=None and PyInstaller uses its default.
+_ICON_PATH: str | None = {
+    "win32": "resources/icons/bcm-icon.ico",
+    "darwin": "resources/icons/bcm-icon.icns",
+}.get(sys.platform, "resources/icons/bcm-icon.png")
+if not Path(_ICON_PATH).is_file():
+    _ICON_PATH = None
 
 a = Analysis(
     ["src/bootleg_catalog/app/main.py"],
@@ -90,7 +106,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon="resources/icons/bcm-icon.ico",
+    icon=_ICON_PATH,
 )
 
 coll = COLLECT(
@@ -102,3 +118,17 @@ coll = COLLECT(
     upx_exclude=[],
     name="bootleg-catalog-manager",
 )
+
+# macOS ships the COLLECT folder inside the .app bundle, so both are kept.
+if sys.platform == "darwin":
+    app = BUNDLE(
+        coll,
+        name="Bootleg Catalog Manager.app",
+        icon=_ICON_PATH,
+        bundle_identifier="com.fca.bootleg-catalog-manager",
+        info_plist={
+            "NSHighResolutionCapable": True,
+            "NSPrincipalClass": "NSApplication",
+            "CFBundleShortVersionString": "1.2.0",
+        },
+    )

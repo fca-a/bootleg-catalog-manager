@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,6 +46,44 @@ class ProbeResult:
 # Executable resolution
 # ---------------------------------------------------------------------------
 
+def _fallback_paths(exe_name: str) -> list[Path]:
+    """Common install locations for ffmpeg/ffprobe per OS.
+
+    macOS: GUI apps launched from Finder do not inherit the shell PATH,
+    so Homebrew/MacPorts installs are invisible to shutil.which.
+    Linux: snap/flatpak/local installs.
+    Windows: winget, Chocolatey, Scoop, manual C:\\ffmpeg\\bin.
+    """
+    if sys.platform == "darwin":
+        bases = [
+            Path("/opt/homebrew/bin"),      # Apple Silicon Homebrew
+            Path("/usr/local/bin"),         # Intel Homebrew
+            Path("/opt/local/bin"),         # MacPorts
+        ]
+    elif sys.platform == "win32":
+        bases = [
+            Path(r"C:\ffmpeg\bin"),
+            Path(r"C:\ProgramData\chocolatey\bin"),
+            Path.home() / "scoop" / "shims",
+            Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links",
+        ]
+    else:  # linux, freebsd, etc.
+        bases = [
+            Path("/usr/bin"),
+            Path("/usr/local/bin"),
+            Path("/snap/bin"),
+        ]
+    return [base / exe_name for base in bases]
+
+
+def _first_existing(candidates: list[Path]) -> str | None:
+    """Return the first candidate that is a real file, if any."""
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def resolve_ffprobe(path: str | Path | None = None) -> str:
     """Return the path to the FFprobe executable.
 
@@ -53,6 +92,7 @@ def resolve_ffprobe(path: str | Path | None = None) -> str:
     1. Explicit *path* argument.
     2. ``FFPROBE_PATH`` environment variable.
     3. ``shutil.which("ffprobe")`` on the system PATH.
+    4. Common OS-specific install locations (see :func:`_fallback_paths`).
 
     Raises :class:`FFprobeError` when the executable cannot be found.
     """
@@ -75,9 +115,15 @@ def resolve_ffprobe(path: str | Path | None = None) -> str:
     if found is not None:
         return found
 
+    found = _first_existing(_fallback_paths("ffprobe"))
+    if found is not None:
+        return found
+
     raise FFprobeError(
         "FFprobe was not found. Install FFmpeg and ensure 'ffprobe' is on "
-        "the system PATH, or set the FFPROBE_PATH environment variable."
+        "the system PATH, set the FFPROBE_PATH environment variable, or "
+        "install it in a common location (the usual install locations "
+        "were also checked)."
     )
 
 
@@ -89,6 +135,7 @@ def resolve_ffmpeg(path: str | Path | None = None) -> str:
     1. Explicit *path* argument.
     2. ``FFMPEG_PATH`` environment variable.
     3. ``shutil.which("ffmpeg")`` on the system PATH.
+    4. Common OS-specific install locations (see :func:`_fallback_paths`).
 
     Raises :class:`FFmpegError` when the executable cannot be found.
     """
@@ -111,9 +158,15 @@ def resolve_ffmpeg(path: str | Path | None = None) -> str:
     if found is not None:
         return found
 
+    found = _first_existing(_fallback_paths("ffmpeg"))
+    if found is not None:
+        return found
+
     raise FFmpegError(
         "FFmpeg was not found. Install FFmpeg and ensure 'ffmpeg' is on "
-        "the system PATH, or set the FFMPEG_PATH environment variable."
+        "the system PATH, set the FFMPEG_PATH environment variable, or "
+        "install it in a common location (the usual install locations "
+        "were also checked)."
     )
 
 

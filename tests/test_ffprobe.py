@@ -12,7 +12,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from bootleg_catalog.utils.ffmpeg import FFprobeError, ProbeResult, probe, resolve_ffprobe
+from bootleg_catalog.utils.ffmpeg import (
+    FFprobeError,
+    ProbeResult,
+    _fallback_paths,
+    probe,
+    resolve_ffmpeg,
+    resolve_ffprobe,
+)
 
 # ---------------------------------------------------------------------------
 # Sample FFprobe JSON payloads
@@ -396,3 +403,70 @@ class TestProbeResult:
         assert r.video_codec == "h264"
         assert r.audio_codec == "aac"
         assert r.video_width is None
+
+
+# ---------------------------------------------------------------------------
+# OS-specific executable fallbacks (Port-1)
+# ---------------------------------------------------------------------------
+
+class TestExecutableFallbacks:
+    def test_fallback_paths_per_os(self) -> None:
+        """Each OS probes its own common install locations."""
+        with patch("bootleg_catalog.utils.ffmpeg.sys.platform", "darwin"):
+            darwin = _fallback_paths("ffprobe")
+        assert Path("/opt/homebrew/bin/ffprobe") in darwin
+        assert Path("/usr/local/bin/ffprobe") in darwin
+        assert Path("/opt/local/bin/ffprobe") in darwin
+
+        with patch("bootleg_catalog.utils.ffmpeg.sys.platform", "win32"):
+            windows = _fallback_paths("ffprobe")
+        assert Path(r"C:\ffmpeg\bin\ffprobe") in windows
+        assert Path.home() / "scoop" / "shims" / "ffprobe" in windows
+        assert (
+            Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet"
+            / "Links" / "ffprobe"
+        ) in windows
+
+        with patch("bootleg_catalog.utils.ffmpeg.sys.platform", "linux"):
+            linux = _fallback_paths("ffprobe")
+        assert Path("/usr/bin/ffprobe") in linux
+        assert Path("/usr/local/bin/ffprobe") in linux
+        assert Path("/snap/bin/ffprobe") in linux
+
+    @patch.dict("os.environ", {"FFPROBE_PATH": "", "FFMPEG_PATH": ""})
+    @patch("bootleg_catalog.utils.ffmpeg._fallback_paths")
+    @patch("bootleg_catalog.utils.ffmpeg.shutil.which", return_value="/fake/ffprobe")
+    def test_shutil_which_wins_over_fallback(
+        self, mock_which: MagicMock, mock_fallback: MagicMock,
+    ) -> None:
+        assert resolve_ffprobe() == "/fake/ffprobe"
+        mock_which.assert_called_once_with("ffprobe")
+        mock_fallback.assert_not_called()
+
+    @patch.dict("os.environ", {"FFPROBE_PATH": "", "FFMPEG_PATH": ""})
+    @patch("bootleg_catalog.utils.ffmpeg.Path.is_file", return_value=True)
+    @patch(
+        "bootleg_catalog.utils.ffmpeg._fallback_paths",
+        return_value=[Path("/fake/ffprobe")],
+    )
+    @patch("bootleg_catalog.utils.ffmpeg.shutil.which", return_value=None)
+    def test_fallback_used_when_which_fails(
+        self,
+        mock_which: MagicMock,
+        mock_fallback: MagicMock,
+        mock_is_file: MagicMock,
+    ) -> None:
+        assert Path(resolve_ffprobe()) == Path("/fake/ffprobe")
+        mock_fallback.assert_called_once_with("ffprobe")
+
+    @patch.dict("os.environ", {"FFPROBE_PATH": ""})
+    @patch(
+        "bootleg_catalog.utils.ffmpeg._fallback_paths",
+        return_value=[Path("/nonexistent/ffprobe")],
+    )
+    @patch("bootleg_catalog.utils.ffmpeg.shutil.which", return_value=None)
+    def test_fallback_missing_raises(
+        self, mock_which: MagicMock, mock_fallback: MagicMock,
+    ) -> None:
+        with pytest.raises(FFprobeError, match="common location"):
+            resolve_ffprobe()

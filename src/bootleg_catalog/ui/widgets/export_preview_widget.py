@@ -21,11 +21,18 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPixmap
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QImageReader,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -178,6 +185,12 @@ _CHROME_BAND_PADDING_PX = 6        # 3px breathing room above/below band content
 _CHROME_TOP_MARGIN_PX = 20         # fixed 20px from page top to header band
 _CHROME_CONTENT_GAP_PX = 4         # body text waits 4px past the band bottom
 _CHROME_STANDARD_PT = 10.0         # standard chrome line: a logo never changes it
+
+# Lazy rendering: only pages overlapping the scroll viewport get widgets.
+_PAGE_MARKER_H_PX = 18             # approximate "— Page N —" row height
+_SCROLL_DEBOUNCE_MS = 50           # coalesce rapid scrollbar moves
+_ZOOM_DEBOUNCE_MS = 200            # coalesce combo + spin programme changes
+_VISIBLE_OVERSCAN_PAGES = 1        # render one page above/below the viewport
 
 ZOOM_FIT_WIDTH = "Fit Width"
 ZOOM_100 = "100%"
@@ -486,6 +499,33 @@ def _resolve_chrome_row(
     return row
 
 
+@dataclass
+class _PageLayout:
+    """Phase A result for one page: rendering ops plus chrome geometry.
+
+    ``ops`` holds ``("line", ResolvedLine, QFont, bg_hex)``,
+    ``("screenshot_row", pixmaps, cell_w, row_h)``,
+    ``("text", str, QFont, color)``, ``("spacer", height_px)`` and
+    ``("empty",)`` entries, replayed by :meth:`PreviewWidget._render_page`.
+    """
+
+    ops: list[tuple] = field(default_factory=list)
+    content_top: int = 0
+    content_h: int = 0
+    has_header: bool = False
+    has_footer: bool = False
+
+
+@dataclass
+class _ChromeMetrics:
+    """Widget-free geometry for one header/footer band."""
+
+    items: list[tuple | None]
+    band_h: int
+    y: int
+    bg: str
+
+
 class PreviewWidget(QWidget):
     """Renders a :class:`ResolvedExportDocument` on a PDF-like page.
 
@@ -520,10 +560,20 @@ class PreviewWidget(QWidget):
         self._user_chose_zoom = False
         self._pages: list[QFrame] = []
         self._page: QFrame | None = None
-        # The current page's available content height (set by _new_page,
-        # which also raises the page layout's top margin when the header
-        # band overshoots the configured top margin).
+        # Phase A results: one measured layout per page (ops are replayed
+        # by _render_page) and the subset currently materialised as widgets.
+        self._layouts: list[_PageLayout] = []
+        self._rendered_pages: set[int] = set()
+        self._empty_document = True
+        self._header_metrics: _ChromeMetrics | None = None
+        self._footer_metrics: _ChromeMetrics | None = None
+        # The current page's available content height while measuring.
         self._page_content_h: int = 0
+        # Header/body source image sizes (path, mtime, size) -> px size,
+        # read from the file header so measuring never decodes a pixmap.
+        self._image_size_cache: dict[
+            tuple[str, float, int], tuple[int, int] | None
+        ] = {}
         self._header_row: _ChromeRow | None = None
         self._footer_row: _ChromeRow | None = None
         self._header_scope = "all"
@@ -566,6 +616,19 @@ class PreviewWidget(QWidget):
             else _DESK_COLOR
         )
         theme_notifier.theme_changed.connect(self.set_theme)
+
+        # Coalesce rapid scrollbar moves (leading edge: the first move
+        # renders immediately, the trailing timer catches the rest) and
+        # rapid zoom changes (the first is applied at once, the rest are
+        # folded into one rebuild when the user pauses).
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.setInterval(_SCROLL_DEBOUNCE_MS)
+        self._scroll_timer.timeout.connect(self._apply_visible_pages)
+        self._zoom_timer = QTimer(self)
+        self._zoom_timer.setSingleShot(True)
+        self._zoom_timer.setInterval(_ZOOM_DEBOUNCE_MS)
+        self._zoom_timer.timeout.connect(self._rebuild)
 
         self._build_chrome()
         self._rebuild()
@@ -652,6 +715,7 @@ class PreviewWidget(QWidget):
         self._pages_box.setSpacing(_DESK_MARGIN_PX)
         self._pages_box.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self._scroll.setWidget(self._desk)
+        self._scroll.verticalScrollBar().valueChanged.connect(self._on_scroll)
         self._apply_desk_style()
 
         layout.addWidget(self._scroll, 1)
@@ -693,10 +757,18 @@ class PreviewWidget(QWidget):
     # -- Zoom --------------------------------------------------------------
 
     def _on_zoom_changed(self, *_: object) -> None:
-        """Re-apply the zoom: toggle the spin box and re-render pages."""
+        """Re-apply the zoom: toggle the spin box and re-render pages.
+
+        Leading-edge debounce: the first change rebuilds immediately so
+        a single pick feels instant; further changes inside the
+        :data:`_ZOOM_DEBOUNCE_MS` window are folded into one trailing
+        rebuild, which is what spin-arrow stepping produces.
+        """
         self._user_chose_zoom = True  # explicit pick disables auto-fallback
         self._zoom_spin.setVisible(self._zoom_combo.currentText() == ZOOM_CUSTOM)
-        self._rebuild()
+        if not self._zoom_timer.isActive():
+            self._rebuild()
+        self._zoom_timer.start(_ZOOM_DEBOUNCE_MS)
 
     def _apply_auto_zoom_fallback(self) -> None:
         """On the first document, drop Fit Width if it would render tiny.
@@ -725,20 +797,33 @@ class PreviewWidget(QWidget):
     # -- Rebuild / pagination ----------------------------------------------
 
     def _rebuild(self) -> None:
-        """Clear the desk and re-render the document onto page frames."""
-        # Detach each current page/marker from the desk hierarchy first,
-        # then queue it for destruction. The desk's own layout is reused —
-        # constructing a second QVBoxLayout would silently never attach
-        # and every widget added to it would become an orphaned top-level
-        # widget.
-        while self._pages_box.count():
-            item = self._pages_box.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.setParent(None)
-                w.deleteLater()
-            del item
+        """Measure the document, then materialise only the visible pages.
+
+        Phase A paginates without creating a single content widget:
+        heights come from font metrics and image-header sizes, so a
+        document with hundreds of screenshots decodes no pixmap and
+        builds no QLabel until its page scrolls into view.  Phase B
+        creates the fixed-size page frames (and their chrome) for every
+        page, then renders just the pages overlapping the viewport.
+        """
+        # Blank the page column.  Scrollbar signals are blocked while the
+        # range collapses: an asynchronous _on_scroll would otherwise see
+        # a half-rebuilt page list and index past its end.
+        scroll_bar = self._scroll.verticalScrollBar()
+        scroll_bar.blockSignals(True)
+        try:
+            while self._pages_box.count():
+                item = self._pages_box.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.setParent(None)
+                    w.deleteLater()
+                del item
+        finally:
+            scroll_bar.blockSignals(False)
         self._pages = []
+        self._layouts = []
+        self._rendered_pages = set()
         self._cursor = 0
 
         # Page geometry for the current zoom.
@@ -796,14 +881,35 @@ class PreviewWidget(QWidget):
         )
         self._body_font_family = bg_config.body_font or ""
 
-        self._page = self._new_page()
-        self._pages.append(self._page)
+        # Phase A: widget-free pagination.
+        self._header_metrics = (
+            self._measure_chrome_band(self._header_row, at_top=True)
+            if self._header_row is not None
+            else None
+        )
+        self._footer_metrics = (
+            self._measure_chrome_band(self._footer_row, at_top=False)
+            if self._footer_row is not None
+            else None
+        )
+        self._empty_document = doc is None or not doc.show_sections
+        self._layouts = [self._new_layout(1)]
+        self._page_content_h = self._layouts[0].content_h
+        if not self._empty_document:
+            self._measure_content(scale)
 
-        if self._document is None or not self._document.show_sections:
-            self._add_empty_state(self._page)
-            return
+        # Phase B: frames + chrome for every page, widgets for visible ones.
+        self._build_pages()
 
+    @property
+    def _current_layout(self) -> _PageLayout:
+        """The page layout phase A is currently appending ops to."""
+        return self._layouts[-1]
+
+    def _measure_content(self, scale: float) -> None:
+        """Feed the document through the flow helpers in measure mode."""
         doc = self._document
+        assert doc is not None
         sep = doc.separator
 
         for section_idx, section in enumerate(doc.show_sections):
@@ -824,7 +930,170 @@ class PreviewWidget(QWidget):
                     self._flow_spacer(_RECORDING_GAP_PX)
                 self._flow_recording(resolved_rec, scale)
 
-        self._finish_page()
+    # -- Phase B: frames, lazy page rendering ---------------------------------
+
+    def _new_layout(self, page_no: int) -> _PageLayout:
+        """Start a page layout with its chrome-reserved content geometry."""
+        content_top = self._margin_top_px
+        has_header = self._header_metrics is not None and (
+            self._header_scope == "all" or page_no == 1
+        )
+        if has_header and self._header_metrics is not None:
+            band = self._header_metrics
+            wanted = band.y + band.band_h + _CHROME_CONTENT_GAP_PX
+            if wanted > content_top:
+                content_top = wanted
+        return _PageLayout(
+            content_top=content_top,
+            content_h=max(1, self._page_h - content_top - self._margin_bottom_px),
+            has_header=has_header,
+            has_footer=self._footer_metrics is not None,
+        )
+
+    def _build_pages(self) -> None:
+        """Create every page frame (and chrome), then render visible pages."""
+        for index, layout in enumerate(self._layouts):
+            if index:
+                self._pages_box.addWidget(
+                    self._make_page_break_marker(index + 1)
+                )
+            frame = self._create_page_frame(layout)
+            self._pages_box.addWidget(frame)  # attach: reparents onto the desk
+            self._pages.append(frame)
+        self._page = self._pages[0] if self._pages else None
+        self._render_visible_pages()
+
+    def _create_page_frame(self, layout: _PageLayout) -> QFrame:
+        """Create one fixed-size page frame with its header/footer bands."""
+        page = QFrame()
+        page.setObjectName("previewPage")
+        page_bg = self._page_background or "#FFFFFF"
+        page.setStyleSheet(
+            "QFrame#previewPage {"
+            f"  background-color: {page_bg};"
+            f"  border: 1px solid {_PAGE_BORDER_COLOR};"
+            "}"
+        )
+        page.setFixedSize(self._page_w, self._page_h)
+        shadow = QGraphicsDropShadowEffect(page)
+        shadow.setBlurRadius(30)
+        shadow.setOffset(0, 2)
+        shadow.setColor(QColor(0, 0, 0, 35))
+        page.setGraphicsEffect(shadow)
+        page_layout = QVBoxLayout(page)
+        # Qt order is left, top, right, bottom.  The top is the measured
+        # content top, raised to clear an oversized header band.
+        page_layout.setContentsMargins(
+            self._margin_left_px,
+            layout.content_top,
+            self._margin_right_px,
+            self._margin_bottom_px,
+        )
+        if layout.has_header and self._header_metrics is not None:
+            self._draw_chrome_band(
+                page, self._header_metrics, "previewChromeBand"
+            )
+        if layout.has_footer and self._footer_metrics is not None:
+            self._draw_chrome_band(
+                page, self._footer_metrics, "previewChromeFooter"
+            )
+        return page
+
+    def _render_page(self, index: int) -> None:
+        """Materialise the measured ops of one page as widgets."""
+        if index in self._rendered_pages:
+            return
+        if index < 0 or index >= len(self._layouts):
+            return
+        page = self._pages[index]
+        layout = self._layouts[index]
+        if index == 0 and self._empty_document:
+            self._add_empty_state(page)
+            self._rendered_pages.add(index)
+            return
+        for op in layout.ops:
+            kind = op[0]
+            if kind == "line":
+                _, line, font, bg_hex = op
+                _render_line(page, line, font=font, bg_hex=bg_hex)
+            elif kind == "text":
+                _, text, font, color = op
+                self._render_text(page, text, font, color)
+            elif kind == "spacer":
+                self._render_spacer(page, op[1])
+            elif kind == "screenshot_row":
+                _, paths, cell_w, max_h = op
+                self._render_screenshot_row(page, paths, cell_w, max_h)
+        self._finish_page(page)
+        self._rendered_pages.add(index)
+
+    def _clear_page(self, index: int) -> None:
+        """Drop one page's content widgets, keeping its frame, chrome and marker."""
+        if index not in self._rendered_pages:
+            return
+        page = self._pages[index]
+        layout = page.layout()
+        if layout is not None:
+            while layout.count():
+                item = layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.setParent(None)
+                    widget.deleteLater()
+                del item
+        self._rendered_pages.discard(index)
+
+    def _page_offsets(self) -> list[int]:
+        """Estimated y offset of each page frame inside the desk."""
+        spacing = self._pages_box.spacing()
+        y = self._pages_box.contentsMargins().top()
+        offsets: list[int] = []
+        for index in range(len(self._layouts)):
+            if index:
+                y += _PAGE_MARKER_H_PX + spacing
+            offsets.append(y)
+            y += self._page_h + spacing
+        return offsets
+
+    def _visible_page_indices(self) -> set[int]:
+        """Page indices inside the viewport, plus one page of overscan."""
+        if not self._layouts:
+            return set()
+        viewport_h = self._scroll.viewport().height()
+        if viewport_h <= 0:
+            # Not laid out yet (hidden / offscreen): render the first
+            # page and its neighbour so the top of the document is ready.
+            return set(range(min(len(self._layouts), 2)))
+        top = self._scroll.verticalScrollBar().value()
+        bottom = top + viewport_h
+        offsets = self._page_offsets()
+        hit = {
+            index for index, y in enumerate(offsets)
+            if y < bottom and y + self._page_h > top
+        }
+        if not hit:
+            hit = {0}
+        low = max(0, min(hit) - _VISIBLE_OVERSCAN_PAGES)
+        high = min(len(self._layouts) - 1, max(hit) + _VISIBLE_OVERSCAN_PAGES)
+        return set(range(low, high + 1))
+
+    def _apply_visible_pages(self) -> None:
+        """Render entering pages and clear leaving ones."""
+        if not self._layouts or len(self._pages) != len(self._layouts):
+            return
+        visible = self._visible_page_indices()
+        for index in sorted(self._rendered_pages - visible):
+            self._clear_page(index)
+        for index in sorted(visible - self._rendered_pages):
+            self._render_page(index)
+
+    _render_visible_pages = _apply_visible_pages
+
+    def _on_scroll(self, *_: object) -> None:
+        """React to a scrollbar move, coalescing rapid repeats."""
+        if not self._scroll_timer.isActive():
+            self._apply_visible_pages()
+        self._scroll_timer.start(_SCROLL_DEBOUNCE_MS)
 
     def _flow_line(
         self, line: ResolvedLine, font: QFont | None, bg_hex: str | None = None,
@@ -870,7 +1139,7 @@ class PreviewWidget(QWidget):
             # the pagination cursor advancing correctly.
             height += 12  # 4px padding + 2px margin, top and bottom
         self._ensure_room(height)
-        _render_line(self._page, line, font=font, bg_hex=bg_hex)  # type: ignore[arg-type]
+        self._current_layout.ops.append(("line", line, font, bg_hex))
         self._cursor += height + _ROW_GAP_PX
 
     def _evict_cache(
@@ -891,6 +1160,36 @@ class PreviewWidget(QWidget):
             oldest = cache.pop(oldest_key)
             total -= oldest.width() * oldest.height() * 4
         setattr(self, bytes_attr, total)
+
+    def _image_size(self, path: str) -> tuple[int, int] | None:
+        """Read an image's pixel size from its header, cached per file state."""
+        try:
+            st = Path(path).stat()
+        except OSError:
+            return None
+        key = (str(path), st.st_mtime, st.st_size)
+        if key in self._image_size_cache:
+            return self._image_size_cache[key]
+        reader = QImageReader(str(path))
+        size = reader.size()
+        result = (
+            (size.width(), size.height())
+            if size.isValid() and size.width() > 0 and size.height() > 0
+            else None
+        )
+        self._image_size_cache[key] = result
+        return result
+
+    def _scaled_image_size(
+        self, path: str, max_w: int, max_h: int,
+    ) -> tuple[int, int] | None:
+        """Estimate the on-screen size of *path* fitted into a box."""
+        size = self._image_size(path)
+        if size is None:
+            return None
+        width, height = size
+        factor = min(max_w / width, max_h / height)
+        return max(1, round(width * factor)), max(1, round(height * factor))
 
     def _load_pixmap(self, path: str, max_w: int, max_h: int) -> QPixmap:
         """Load a pixmap scaled to fit ``max_w x max_h``, cached.
@@ -981,30 +1280,53 @@ class PreviewWidget(QWidget):
             ),
         )
 
-        cells: list[QPixmap | None] = []
-        for path in paths[:n]:
-            pix = self._load_pixmap(path, cell_w, max_h)
-            cells.append(pix if not pix.isNull() else None)
+        cells: list[str | None] = list(paths[:n])
         cells.extend([None] * (n - len(cells)))
 
         for row_start in range(0, len(cells), cols):
             chunk = cells[row_start:row_start + cols]
-            scaled: list[QPixmap | None] = []
             heights: list[int] = []
-            for pix in chunk:
-                if pix is None:
-                    scaled.append(None)
+            for path in chunk:
+                if path is None:
                     heights.append(max_h)
                     continue
-                scaled.append(pix)
-                heights.append(pix.height())
+                size = self._scaled_image_size(path, cell_w, max_h)
+                heights.append(size[1] if size is not None else max_h)
             row_h = max(1, max(heights))
             self._ensure_room(row_h + _ROW_GAP_PX)
-            self._add_screenshot_row(scaled, cell_w, row_h)
+            self._current_layout.ops.append(
+                ("screenshot_row", chunk, cell_w, max_h)
+            )
             self._cursor += row_h + _ROW_GAP_PX
+
+    def _render_screenshot_row(
+        self,
+        page: QFrame,
+        paths: list[str | None],
+        cell_w: int,
+        max_h: int,
+    ) -> None:
+        """Load and place one measured screenshot row (phase B)."""
+        scaled: list[QPixmap | None] = []
+        heights: list[int] = []
+        for path in paths:
+            if path is None:
+                scaled.append(None)
+                heights.append(max_h)
+                continue
+            pix = self._load_pixmap(path, cell_w, max_h)
+            if pix.isNull():
+                scaled.append(None)
+                heights.append(max_h)
+            else:
+                scaled.append(pix)
+                heights.append(pix.height())
+        row_h = max(1, max(heights))
+        self._add_screenshot_row(page, scaled, cell_w, row_h)
 
     def _add_screenshot_row(
         self,
+        page: QFrame,
         scaled: list[QPixmap | None],
         cell_w: int,
         row_h: int,
@@ -1058,7 +1380,7 @@ class PreviewWidget(QWidget):
                 row_layout.addWidget(label)
         if config.align != "right":
             row_layout.addStretch()
-        self._page.layout().addWidget(row)  # type: ignore[union-attr]
+        page.layout().addWidget(row)  # type: ignore[union-attr]
 
     @staticmethod
     def _wrap_screenshot_cell(label: QLabel, config: ScreenshotConfig) -> QFrame:
@@ -1088,27 +1410,37 @@ class PreviewWidget(QWidget):
         return frame
 
     def _flow_text(self, text: str, font: QFont, *, color: str | None = None) -> None:
-        """Add a plain label to the current page, breaking if needed."""
+        """Measure a plain label into the current page layout."""
         height = _estimate_height_px(text, font, self._content_w)
         self._ensure_room(height)
+        self._current_layout.ops.append(("text", text, font, color))
+        self._cursor += height + _ROW_GAP_PX
+
+    def _render_text(
+        self, page: QFrame, text: str, font: QFont, color: str | None,
+    ) -> None:
+        """Replay one measured plain label onto *page*."""
         label = QLabel(text)
         label.setWordWrap(True)
         label.setFont(font)
         label.setStyleSheet(
             f"color: {color or '#000000'}; background-color: transparent;"
         )
-        self._page.layout().addWidget(label)  # type: ignore[union-attr]
-        self._cursor += height + _ROW_GAP_PX
+        page.layout().addWidget(label)  # type: ignore[union-attr]
 
     def _flow_spacer(self, height_px: int) -> None:
-        """Add a fixed-height spacer to the current page, breaking if needed."""
+        """Measure a fixed-height spacer into the current page layout."""
         height = max(1, round(height_px * self._scale))
         self._ensure_room(height)
+        self._current_layout.ops.append(("spacer", height))
+        self._cursor += height + _ROW_GAP_PX
+
+    def _render_spacer(self, page: QFrame, height: int) -> None:
+        """Replay one measured spacer onto *page*."""
         spacer = QLabel("")
         spacer.setFixedHeight(height)
         spacer.setStyleSheet("background-color: transparent;")
-        self._page.layout().addWidget(spacer)  # type: ignore[union-attr]
-        self._cursor += height + _ROW_GAP_PX
+        page.layout().addWidget(spacer)  # type: ignore[union-attr]
 
     def _flow_recording(self, resolved_rec: ResolvedRecording, scale: float) -> None:
         """Render a single recording's body lines.
@@ -1122,17 +1454,14 @@ class PreviewWidget(QWidget):
         self._active_recording = None
 
     def _ensure_room(self, item_height: int) -> None:
-        """Start a new page frame when *item_height* would overflow the page."""
+        """Start a new measured page when *item_height* would overflow the page."""
         if self._cursor == 0 or self._cursor + item_height + _ROW_GAP_PX <= self._page_content_h:
             return
-        # "— Page N —" marker in the middle of a rule, then a fresh page.
-        self._pages_box.addWidget(self._make_page_break_marker(len(self._pages) + 1))
-        self._finish_page()
-        self._page = self._new_page()
-        self._pages.append(self._page)
+        self._layouts.append(self._new_layout(len(self._layouts) + 1))
+        self._page_content_h = self._layouts[-1].content_h
         self._cursor = 0
 
-    def _finish_page(self) -> None:
+    def _finish_page(self, page: QFrame | None = None) -> None:
         """Pad out the completed page's leftover height.
 
         Content stacks from the top of the page's content area; with
@@ -1146,114 +1475,26 @@ class PreviewWidget(QWidget):
         so every flowed item stays at the height Qt computed for its
         own text.
         """
-        layout = self._page.layout() if self._page is not None else None
+        target = page if page is not None else self._page
+        layout = target.layout() if target is not None else None
         if layout is not None:
             layout.addSpacerItem(
                 QSpacerItem(0, 0, QSizePolicy.Fixed, QSizePolicy.Expanding)
             )
 
-    def _new_page(self) -> QFrame:
-        """Create one page frame at the current zoom size.
+    def _measure_chrome_band(
+        self, slots: _ChromeRow, *, at_top: bool,
+    ) -> _ChromeMetrics | None:
+        """Measure one header/footer band without creating widgets.
 
-        The frame background is the configured page colour (white when
-        none); a configured body colour additionally paints a
-        content-column band behind the flowed content.
-
-        The page layout's top margin is raised to clear the header
-        band when the band extends past the configured top margin,
-        so a tall logo can never overlap body text.  The per-page
-        content height is tracked in ``self._page_content_h`` so
-        pagination follows this raised margin.
-        """
-        page = QFrame()
-        page.setObjectName("previewPage")
-        page_bg = self._page_background or "#FFFFFF"
-        page.setStyleSheet(
-            "QFrame#previewPage {"
-            f"  background-color: {page_bg};"
-            f"  border: 1px solid {_PAGE_BORDER_COLOR};"
-            "}"
-        )
-        page.setFixedSize(self._page_w, self._page_h)
-        shadow = QGraphicsDropShadowEffect(page)
-        shadow.setBlurRadius(30)
-        shadow.setOffset(0, 2)
-        shadow.setColor(QColor(0, 0, 0, 35))
-        page.setGraphicsEffect(shadow)
-        page_layout = QVBoxLayout(page)
-        # Qt order is left, top, right, bottom.
-        page_layout.setContentsMargins(
-            self._margin_left_px,
-            self._margin_top_px,
-            self._margin_right_px,
-            self._margin_bottom_px,
-        )
-        self._pages_box.addWidget(page)  # attach: reparents onto the desk
-
-        # Header/footer bands sit in the margin area; the
-        # header honours its scope ("first" = page 1 only).
-        page_no = len(self._pages) + 1
-        header_band_bottom = 0
-        if self._header_row is not None and (
-            self._header_scope == "all" or page_no == 1
-        ):
-            header_band_bottom = self._add_chrome_band(
-                page, "previewChromeBand", self._header_row, at_top=True
-            )
-        if self._footer_row is not None:
-            self._add_chrome_band(
-                page, "previewChromeFooter", self._footer_row, at_top=False
-            )
-
-        # Body flow starts after the band bottom plus a small gap when
-        # the header band overshoots the configured top margin.  The
-        # page layout's top margin is raised so the content cannot sit
-        # underneath the band.
-        content_top = self._margin_top_px
-        wanted = header_band_bottom + _CHROME_CONTENT_GAP_PX
-        if wanted > content_top:
-            content_top = wanted
-            page_layout.setContentsMargins(
-                self._margin_left_px,
-                content_top,
-                self._margin_right_px,
-                self._margin_bottom_px,
-            )
-
-        # The current page's available content height is the space left
-        # between the (possibly raised) top margin and the bottom one.
-        self._page_content_h = max(1, self._page_h - content_top - self._margin_bottom_px)
-        return page
-
-    def _add_chrome_band(
-        self,
-        page: QFrame,
-        object_name: str,
-        slots: _ChromeRow,
-        *,
-        at_top: bool,
-    ) -> int:
-        """Draw a header/footer slot band inside *page*'s margin area.
-
-        Returns the band's bottom coordinate (y + band_h) so the caller
-        can reserve space for the body flow.
-
-        Absolutely positioned — not part of the page's content layout.
-        The header sits at a fixed ``_CHROME_TOP_MARGIN_PX`` from the
-        page top; the footer is centred on the bottom-margin midline.
-        Slot anchors: left at the left margin,
-        centre on the page centre, right ending at the right margin.
+        Returns ``None`` when the row has no drawable slot.  The metrics
+        carry resolved items (text fonts / logo pixmaps), band height, y
+        position and background so every frame can draw the same band.
 
         The band height is the tallest of the standard text line (body
         font at 10 pt), any larger text slot, and a logo at its
         configured width (capped at half the page), plus padding.  The
         logo keeps the user's `width_mm`; the band grows around it.
-
-        Text slots become full-cell labels; logo slots
-        become fixed-size pixmap labels placed with the same x/y math
-        as the PDF, converted to pixels.  A logo whose file is missing
-        or unreadable falls back to a small grey italic "missing logo"
-        placeholder — rendering never raises and never blocks.
         """
         # item = ("text", label_text, font) | ("missing", label_text, font)
         #      | ("logo", pixmap)
@@ -1302,7 +1543,7 @@ class PreviewWidget(QWidget):
             items.append(("missing", "missing logo", font))
             text_heights.append(QFontMetrics(font).height())
         if not text_heights and not logo_heights:
-            return 0  # no band created — caller sees no overlap
+            return None  # no band created — caller sees no overlap
 
         # The standard text line is the floor.  A logo keeps the user's
         # configured width (already capped at half the page when the
@@ -1332,8 +1573,27 @@ class PreviewWidget(QWidget):
         band_bg = (
             self._header_background if at_top else self._footer_background
         )
-        band_bg = band_bg or "#FFFFFF"
+        return _ChromeMetrics(
+            items=items, band_h=band_h, y=y, bg=band_bg or "#FFFFFF",
+        )
 
+    def _draw_chrome_band(
+        self, page: QFrame, metrics: _ChromeMetrics, object_name: str,
+    ) -> None:
+        """Draw a measured header/footer band inside *page*'s margin area.
+
+        Absolutely positioned — not part of the page's content layout.
+        The header sits at a fixed ``_CHROME_TOP_MARGIN_PX`` from the
+        page top; the footer is centred on the bottom-margin midline.
+        Slot anchors: left at the left margin,
+        centre on the page centre, right ending at the right margin.
+
+        Text slots become full-cell labels; logo slots
+        become fixed-size pixmap labels placed with the same x/y math
+        as the PDF, converted to pixels.  A logo whose file is missing
+        or unreadable falls back to a small grey italic "missing logo"
+        placeholder — rendering never raises and never blocks.
+        """
         band = QWidget(page)
         band.setObjectName(object_name)
         # Plain QWidget ignores a stylesheet background unless it is told
@@ -1345,12 +1605,12 @@ class PreviewWidget(QWidget):
         # a fixed height so its fill cannot shrink to the text bounding
         # box or be stretched by the page layout.
         band.setFixedWidth(self._page_w)
-        band.setFixedHeight(band_h)
-        band.move(0, y)
+        band.setFixedHeight(metrics.band_h)
+        band.move(0, metrics.y)
         # The configured layout colour, falling back to page white when
         # the band has no background of its own.
         band.setStyleSheet(
-            f"QWidget {{ background-color: {band_bg}; }}"
+            f"QWidget {{ background-color: {metrics.bg}; }}"
         )
 
         anchors = (
@@ -1366,7 +1626,7 @@ class PreviewWidget(QWidget):
                 Qt.AlignmentFlag.AlignRight,
             ),
         )
-        for index, (item, (x, w, alignment)) in enumerate(zip(items, anchors)):
+        for index, (item, (x, w, alignment)) in enumerate(zip(metrics.items, anchors)):
             if item is None:
                 continue
             kind = item[0]
@@ -1385,7 +1645,7 @@ class PreviewWidget(QWidget):
                 label.setFixedSize(pw, ph)
                 # The band is centred on the margin midline, so centring
                 # the label inside it IS the PDF's y = y_center − h/2.
-                label.move(logo_x, (band_h - ph) // 2)
+                label.move(logo_x, (metrics.band_h - ph) // 2)
                 continue
             text, font = item[1], item[2]
             label = QLabel(text, band)
@@ -1404,10 +1664,7 @@ class PreviewWidget(QWidget):
             label.setStyleSheet(
                 f"color: {color}; background-color: transparent;"
             )
-            label.setGeometry(x, 0, w, band_h)
-        # The band's bottom coordinate, so the caller can reserve space
-        # for the body flow below it.
-        return y + band_h
+            label.setGeometry(x, 0, w, metrics.band_h)
 
     @staticmethod
     def _make_page_break_marker(page_number: int) -> QWidget:

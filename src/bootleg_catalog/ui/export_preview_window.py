@@ -8,6 +8,7 @@ repository, SQLite, and Recording.
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -48,7 +49,11 @@ from bootleg_catalog.core.layout_docx_exporter import export_layout_docx
 from bootleg_catalog.core.layout_xlsx_exporter import LayoutXLSXExportError, export_layout_xlsx
 from bootleg_catalog.core.multi_part import aggregate_parts, apply_resolutions
 from bootleg_catalog.core.recent_sessions import RecentSessions
-from bootleg_catalog.core.rip_scanner import RipScanResult
+from bootleg_catalog.core.rip_scanner import (
+    RipScanError,
+    RipScanResult,
+    scan_rip_folder,
+)
 from bootleg_catalog.core.session_store import SessionStoreError
 from bootleg_catalog.core.settings_service import (
     SETTINGS_FILE,
@@ -214,6 +219,12 @@ class ExportPreviewWindow(QMainWindow):
         # duration of the first VOB is a partial chunk and never used.
         self._pending_rip_format: str | None = None
         self._pending_rip_duration: float | None = None
+        # Multi-part rip: several rip folders merged into ONE recording.
+        self._multipart_rip_thread: QThread | None = None
+        self._multipart_rip_worker: BatchProbeWorker | None = None
+        self._pending_multipart_rip_results: list[RipScanResult] = []
+        self._pending_multipart_rip_format: str | None = None
+        self._pending_multipart_rip_duration: float | None = None
 
         # --- Central widget: toolbar row, table, preview (unchanged layout) ---
         central = QWidget(self)
@@ -234,6 +245,12 @@ class ExportPreviewWindow(QMainWindow):
         self._add_folder_btn = QPushButton(self.tr("+ Add from Folder\u2026"))
         self._add_folder_btn.clicked.connect(self._on_add_from_folder)
         toolbar.addWidget(self._add_folder_btn)
+
+        self._add_multipart_rip_btn = QPushButton(
+            self.tr("+ Multi-Part Rip\u2026"),
+        )
+        self._add_multipart_rip_btn.clicked.connect(self._on_add_multipart_rip)
+        toolbar.addWidget(self._add_multipart_rip_btn)
 
         self._edit_layout_btn = QPushButton(self.tr("Edit Layout\u2026"))
         self._edit_layout_btn.clicked.connect(self.edit_layout_requested)
@@ -441,6 +458,7 @@ class ExportPreviewWindow(QMainWindow):
             self._rip_thread,
             self._batch_thread,
             self._multipart_thread,
+            self._multipart_rip_thread,
         ):
             if thread is not None and thread.isRunning():
                 return True
@@ -1054,6 +1072,206 @@ class ExportPreviewWindow(QMainWindow):
             self._busy_label.setText(message)
             self._busy_label.show()
             self._toolbar.setEnabled(False)
+
+    # -- Multi-part rip flow -----------------------------------------------
+
+    def _on_add_multipart_rip(self) -> None:
+        """Pick N rip folders sequentially and add them as ONE recording."""
+        QMessageBox.information(
+            self,
+            self.tr("Multi-Part Rip"),
+            self.tr("Multi-part rip: pick the first folder."),
+        )
+        first_folder = QFileDialog.getExistingDirectory(
+            self,
+            self.tr("Select the first rip folder"),
+            "",
+        )
+        if not first_folder:
+            return
+        first = self._scan_multipart_rip_folder(first_folder)
+        if first is None:
+            return
+        results = [first]
+        seen = {self._rip_folder_key(first.folder_path)}
+        while True:
+            reply = QMessageBox.question(
+                self,
+                self.tr("Multi-Part Rip"),
+                self.tr("Add another part?"),
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                break
+            folder = QFileDialog.getExistingDirectory(
+                self,
+                self.tr("Select another rip folder"),
+                "",
+            )
+            if not folder:
+                return
+            result = self._scan_multipart_rip_folder(folder)
+            if result is None:
+                return
+            key = self._rip_folder_key(result.folder_path)
+            if key in seen:
+                QMessageBox.warning(
+                    self,
+                    self.tr("Multi-Part Rip"),
+                    self.tr(
+                        "That folder is already part of this recording."
+                    ),
+                )
+                return
+            seen.add(key)
+            results.append(result)
+
+        if len(results) == 1:
+            # A single folder is a normal rip: reuse the existing flow.
+            self._on_rip_scan_finished(results[0])
+            return
+        self._start_multipart_rip(results)
+
+    def _scan_multipart_rip_folder(
+        self, folder: str,
+    ) -> RipScanResult | None:
+        """Synchronous scan for the picker; warns and returns None on error."""
+        try:
+            result = scan_rip_folder(folder)
+        except RipScanError as exc:
+            QMessageBox.warning(self, self.tr("Rip Error"), str(exc))
+            return None
+        if not result.video_files:
+            QMessageBox.warning(
+                self,
+                self.tr("Rip Error"),
+                self.tr("No video files found in this rip."),
+            )
+            return None
+        return result
+
+    @staticmethod
+    def _rip_folder_key(folder_path: str) -> str:
+        """Normalised key for duplicate-folder detection."""
+        return os.path.normcase(str(Path(folder_path).resolve()))
+
+    def _start_multipart_rip(self, results: list[RipScanResult]) -> None:
+        """Order the folders, ask for metadata, then batch-probe.
+
+        The probe paths are each folder's first video; the folders
+        themselves become the recording's ``parts``.
+        """
+        dialog = PartOrderDialog([r.folder_path for r in results], self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        ordered_paths = dialog.ordered_paths
+        if not ordered_paths or len(ordered_paths) < 2:
+            return  # defensive: OK is disabled below two items
+        by_path = {r.folder_path: r for r in results}
+        ordered = [by_path[p] for p in ordered_paths if p in by_path]
+        if len(ordered) < 2:
+            return
+        meta = RipMetadataDialog(self)
+        if meta.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._pending_multipart_rip_results = ordered
+        self._pending_multipart_rip_format = meta.result_format
+        self._pending_multipart_rip_duration = parse_duration_text(
+            meta.result_duration_text or "",
+        )
+        probe_paths = [r.video_files[0] for r in ordered]
+        self._set_busy(f"Probing 0 / {len(probe_paths)}\u2026")
+        thread = QThread(self)
+        worker = BatchProbeWorker(self._service, probe_paths)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._on_multipart_progress)
+        worker.finished.connect(self._on_multipart_rip_finished)
+        worker.failed.connect(self._on_multipart_rip_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(self._on_multipart_rip_thread_finished)
+        thread.finished.connect(thread.deleteLater)
+        self._multipart_rip_thread = thread
+        self._multipart_rip_worker = worker
+        thread.start()
+
+    def _on_multipart_rip_finished(
+        self, probeds: list, failed_paths: list,
+    ) -> None:
+        """Build ONE recording whose parts are the ordered rip folders."""
+        self._set_busy(None)
+        results = self._pending_multipart_rip_results
+        rip_format = self._pending_multipart_rip_format
+        rip_duration = self._pending_multipart_rip_duration
+        self._clear_multipart_rip_state()
+        if (
+            failed_paths
+            or len(probeds) < 2
+            or len(probeds) != len(results)
+        ):
+            QMessageBox.warning(
+                self,
+                self.tr("Probe Error"),
+                self.tr("One or both rips could not be probed. "
+                        "Add them individually to see the specific error."),
+            )
+            return
+
+        first = probeds[0]
+        recording = ExportRecording(
+            source_path=str(results[0].folder_path),
+            extension=rip_format or "VIDEO_TS",
+            file_size=sum(r.total_size_bytes for r in results),
+            duration=rip_duration,
+            container_format=first.container_format,
+            video_codec=first.video_codec,
+            video_width=first.video_width,
+            video_height=first.video_height,
+            frame_rate=first.frame_rate,
+            pixel_format=first.pixel_format,
+            audio_codec=first.audio_codec,
+            audio_channels=first.audio_channels,
+            audio_sample_rate=first.audio_sample_rate,
+            audio_bitrate=first.audio_bitrate,
+            parts=tuple(str(r.folder_path) for r in results),
+            is_rip=True,
+        )
+        settings = load_settings()
+        dialog = AddRecordingDialog(recording, settings, parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            self._service.add_recording(dialog.result_recording)
+        except ExportSessionError:
+            QMessageBox.information(
+                self,
+                self.tr("Already in Session"),
+                self.tr("This recording is already in the session."),
+            )
+            return
+        self._refresh()
+
+    def _on_multipart_rip_failed(self, message: str) -> None:
+        """Catastrophic batch failure: clear pending state and warn."""
+        self._set_busy(None)
+        self._clear_multipart_rip_state()
+        QMessageBox.warning(self, self.tr("Probe Error"), message)
+
+    def _on_multipart_rip_thread_finished(self) -> None:
+        """Release the multi-part rip thread/worker once stopped."""
+        self._multipart_rip_thread = None
+        self._multipart_rip_worker = None
+
+    def _clear_multipart_rip_state(self) -> None:
+        """Drop the pending folders/format/duration of a multi-part rip."""
+        self._pending_multipart_rip_results = []
+        self._pending_multipart_rip_format = None
+        self._pending_multipart_rip_duration = None
 
     # -- Add from Folder flow ----------------------------------------------
 

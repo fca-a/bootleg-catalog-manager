@@ -5206,3 +5206,257 @@ class TestSmallScreenFit:
             assert dialog.width() <= 1728
         finally:
             dialog.close()
+
+
+class TestMultiPartRipFlow:
+    """P2b: N rip folders become ONE recording with parts=(folder, ...)."""
+
+    @staticmethod
+    def _result(folder: Path):
+        from bootleg_catalog.core.rip_scanner import RipScanResult
+
+        return RipScanResult(
+            str(folder), "dvd", [str(folder / "VTS_01_1.VOB")], 1234,
+        )
+
+    @staticmethod
+    def _window(qt_app):
+        return ExportPreviewWindow(_make_service())
+
+    def test_multipart_rip_two_folders_single_recording(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        a = tmp_path / "part1"
+        b = tmp_path / "part2"
+        a.mkdir()
+        b.mkdir()
+        ra = self._result(a)
+        rb = self._result(b)
+        win = self._window(qt_app)
+        captured: list = []
+        with (
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QMessageBox.information"
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QMessageBox.question",
+                side_effect=[
+                    QMessageBox.StandardButton.Yes,
+                    QMessageBox.StandardButton.No,
+                ],
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QFileDialog.getExistingDirectory",
+                side_effect=[str(a), str(b)],
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window.scan_rip_folder",
+                side_effect=[ra, rb],
+            ),
+            patch.object(
+                win,
+                "_start_multipart_rip",
+                side_effect=lambda results: captured.extend(results),
+            ),
+        ):
+            win._on_add_multipart_rip()
+
+        assert captured == [ra, rb]
+
+        probes = [
+            _make_recording(str(a / "VTS_01_1.VOB")),
+            _make_recording(str(b / "VTS_01_1.VOB")),
+        ]
+        win._pending_multipart_rip_results = [ra, rb]
+        win._pending_multipart_rip_format = "VIDEO_TS"
+        win._pending_multipart_rip_duration = 5400.0
+        built: list = []
+
+        def _dialog(recording, settings, parent=None):
+            built.append(recording)
+            dialog = MagicMock()
+            dialog.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.result_recording = recording
+            return dialog
+
+        with (
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "AddRecordingDialog",
+                side_effect=_dialog,
+            ),
+            patch.object(win._service, "add_recording") as add,
+        ):
+            win._on_multipart_rip_finished(probes, [])
+
+        assert len(built) == 1
+        recording = built[0]
+        assert recording.parts == (str(a), str(b))
+        assert recording.source_path == str(a)
+        assert recording.is_rip is True
+        assert recording.extension == "VIDEO_TS"
+        assert recording.duration == 5400.0
+        assert recording.file_size == (
+            ra.total_size_bytes + rb.total_size_bytes
+        )
+        assert recording.video_codec == probes[0].video_codec
+        add.assert_called_once_with(recording)
+
+    def test_multipart_rip_single_folder_routes_to_single_rip(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        a = tmp_path / "only"
+        a.mkdir()
+        ra = self._result(a)
+        win = self._window(qt_app)
+        with (
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QMessageBox.information"
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QMessageBox.question",
+                return_value=QMessageBox.StandardButton.No,
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QFileDialog.getExistingDirectory",
+                return_value=str(a),
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window.scan_rip_folder",
+                return_value=ra,
+            ),
+            patch.object(win, "_on_rip_scan_finished") as single,
+            patch.object(win, "_start_multipart_rip") as multi,
+        ):
+            win._on_add_multipart_rip()
+
+        single.assert_called_once_with(ra)
+        multi.assert_not_called()
+
+    def test_multipart_rip_duplicate_folder_rejected(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        a = tmp_path / "dup"
+        a.mkdir()
+        ra = self._result(a)
+        win = self._window(qt_app)
+        with (
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QMessageBox.information"
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QFileDialog.getExistingDirectory",
+                side_effect=[str(a), str(a)],
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window.scan_rip_folder",
+                return_value=ra,
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QMessageBox.warning"
+            ) as warn,
+            patch.object(win, "_start_multipart_rip") as multi,
+        ):
+            win._on_add_multipart_rip()
+
+        warn.assert_called_once()
+        multi.assert_not_called()
+
+    def test_multipart_rip_not_a_rip_folder_aborts(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        from bootleg_catalog.core.rip_scanner import RipScanError
+
+        a = tmp_path / "not-a-rip"
+        a.mkdir()
+        win = self._window(qt_app)
+        with (
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QMessageBox.information"
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QFileDialog.getExistingDirectory",
+                return_value=str(a),
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window.scan_rip_folder",
+                side_effect=RipScanError("Not a rip folder"),
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window."
+                "QMessageBox.warning"
+            ) as warn,
+            patch.object(win, "_start_multipart_rip") as multi,
+        ):
+            win._on_add_multipart_rip()
+
+        warn.assert_called_once()
+        multi.assert_not_called()
+
+    def test_multipart_rip_start_orders_probe_paths(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        """PartOrderDialog order drives the probed first-video list."""
+        from unittest.mock import MagicMock
+
+        from bootleg_catalog.core.rip_scanner import RipScanResult
+
+        a = tmp_path / "a"
+        b = tmp_path / "b"
+        a.mkdir()
+        b.mkdir()
+        ra = RipScanResult(str(a), "dvd", [str(a / "1.VOB")], 10)
+        rb = RipScanResult(str(b), "dvd", [str(b / "1.VOB")], 20)
+        win = self._window(qt_app)
+
+        order = MagicMock()
+        order.exec.return_value = QDialog.DialogCode.Accepted
+        order.ordered_paths = [str(b), str(a)]
+        meta = MagicMock()
+        meta.exec.return_value = QDialog.DialogCode.Accepted
+        meta.result_format = "VIDEO_TS"
+        meta.result_duration_text = "1:30:00"
+        with (
+            patch(
+                "bootleg_catalog.ui.export_preview_window.PartOrderDialog",
+                return_value=order,
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window.RipMetadataDialog",
+                return_value=meta,
+            ),
+            patch(
+                "bootleg_catalog.ui.export_preview_window.BatchProbeWorker"
+            ) as worker_cls,
+            patch(
+                "bootleg_catalog.ui.export_preview_window.QThread",
+                return_value=MagicMock(),
+            ),
+        ):
+            win._start_multipart_rip([ra, rb])
+
+        assert worker_cls.call_args.args[1] == [
+            str(b / "1.VOB"),
+            str(a / "1.VOB"),
+        ]
+        assert win._pending_multipart_rip_results == [rb, ra]
+        assert win._pending_multipart_rip_format == "VIDEO_TS"
+        assert win._pending_multipart_rip_duration == 5400.0

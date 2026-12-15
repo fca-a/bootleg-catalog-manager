@@ -62,8 +62,8 @@ def _fallback_paths(exe_name: str) -> list[Path]:
         ]
     elif sys.platform == "win32":
         bases = [
-            Path(r"C:\ffmpeg\bin"),
-            Path(r"C:\ProgramData\chocolatey\bin"),
+            Path("C:/ffmpeg/bin"),
+            Path("C:/ProgramData/chocolatey/bin"),
             Path.home() / "scoop" / "shims",
             Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links",
         ]

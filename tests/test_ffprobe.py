@@ -163,8 +163,14 @@ class TestResolveFFprobe:
         with pytest.raises(FFprobeError, match="FFPROBE_PATH"):
             resolve_ffprobe()
 
+    @patch(
+        "bootleg_catalog.utils.ffmpeg._fallback_paths",
+        return_value=[],
+    )
     @patch("bootleg_catalog.utils.ffmpeg.shutil.which", return_value=None)
-    def test_not_found_on_path(self, mock_which: MagicMock) -> None:
+    def test_not_found_on_path(
+        self, mock_which: MagicMock, mock_fallback: MagicMock,
+    ) -> None:
         with pytest.raises(FFprobeError, match="not found"):
             resolve_ffprobe()
 
@@ -420,7 +426,8 @@ class TestExecutableFallbacks:
 
         with patch("bootleg_catalog.utils.ffmpeg.sys.platform", "win32"):
             windows = _fallback_paths("ffprobe")
-        assert Path(r"C:\ffmpeg\bin\ffprobe") in windows
+        assert Path("C:/ffmpeg/bin/ffprobe") in windows
+        assert Path("C:/ProgramData/chocolatey/bin/ffprobe") in windows
         assert Path.home() / "scoop" / "shims" / "ffprobe" in windows
         assert (
             Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet"

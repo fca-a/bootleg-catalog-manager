@@ -40,9 +40,13 @@ class TestResolveFFmpeg:
 
     def test_not_found_on_path(self) -> None:
         with patch("shutil.which", return_value=None):
-            with patch.dict("os.environ", {"FFMPEG_PATH": ""}, clear=False):
-                with pytest.raises(FFmpegError, match="not found"):
-                    resolve_ffmpeg()
+            with patch(
+                "bootleg_catalog.utils.ffmpeg._fallback_paths",
+                return_value=[],
+            ):
+                with patch.dict("os.environ", {"FFMPEG_PATH": ""}, clear=False):
+                    with pytest.raises(FFmpegError, match="not found"):
+                        resolve_ffmpeg()
 
     def test_shutil_which_fallback(self) -> None:
         with patch("shutil.which", return_value="/usr/bin/ffmpeg"):

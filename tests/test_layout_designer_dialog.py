@@ -103,6 +103,18 @@ def installed_fonts(qt_app):
             if font_id != -1:
                 loaded.append(font_id)
     families = set(QFontDatabase.families())
+    missing = [
+        family
+        for _, family in _FONT_FIXTURE_FILES
+        if family not in families
+    ]
+    if missing:
+        for font_id in loaded:
+            QFontDatabase.removeApplicationFont(font_id)
+        pytest.skip(
+            "Required test fonts not available on this platform: "
+            f"{missing}"
+        )
     for _, family in _FONT_FIXTURE_FILES:
         assert family in families, f"{family} must load for this test"
     try:

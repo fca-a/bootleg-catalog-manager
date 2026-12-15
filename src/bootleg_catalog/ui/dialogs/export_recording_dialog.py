@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from bootleg_catalog.core.settings_service import AppSettings, MASTER_VALUES
 from bootleg_catalog.models.export_recording import ExportRecording
+from bootleg_catalog.ui.screen_fit import clamp_to_screen
 from bootleg_catalog.utils.paths import format_duration, format_file_size
 
 
@@ -61,7 +62,7 @@ class _ExportRecordingFormDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(self._dialog_title())
         self.setMinimumWidth(500)
-        self.setMinimumHeight(600)
+        self.setMinimumHeight(400)
         self.setModal(True)
 
         self._recording = recording
@@ -245,6 +246,8 @@ class _ExportRecordingFormDialog(QDialog):
             self._on_trade_status_changed
         )
         self._update_trade_status_date_visibility()
+
+        clamp_to_screen(self)
 
     # -- Public API ----------------------------------------------------------
 

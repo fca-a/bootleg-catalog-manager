@@ -15,10 +15,13 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
+    QWidget,
 )
 
 from bootleg_catalog.core.settings_service import AppSettings
+from bootleg_catalog.ui.screen_fit import clamp_to_screen
 
 
 class SettingsDialog(QDialog):
@@ -45,9 +48,19 @@ class SettingsDialog(QDialog):
             language=settings.language,
         )
 
-        layout = QVBoxLayout(self)
+        # Scrollable content: at 1366x768 the full form is taller than the
+        # screen, so the Save/Cancel row must remain reachable by scrolling.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
+        self._scroll.setWidget(content)
+        outer.addWidget(self._scroll)
 
         # --- Language ---
         layout.addWidget(QLabel(self.tr("Language:")))
@@ -138,6 +151,8 @@ class SettingsDialog(QDialog):
         save_btn.clicked.connect(self._on_save)
         btn_row.addWidget(save_btn)
         layout.addLayout(btn_row)
+
+        clamp_to_screen(self)
 
     # ------------------------------------------------------------------
     # Public API

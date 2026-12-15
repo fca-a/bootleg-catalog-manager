@@ -75,6 +75,7 @@ from bootleg_catalog.ui.dialogs.screenshot_manager_dialog import ScreenshotManag
 from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
 from bootleg_catalog.ui.theme import apply_theme, current_theme
 from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
+from bootleg_catalog.ui.widgets.flow_layout import FlowLayout
 from bootleg_catalog.ui.widgets.recording_table_model import RecordingTableModel
 from bootleg_catalog.ui.workers.probe_worker import ProbeWorker
 from bootleg_catalog.ui.workers.rip_scan_worker import BatchProbeWorker, RipScanWorker
@@ -179,7 +180,10 @@ class ExportPreviewWindow(QMainWindow):
         initial_path: Path | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setMinimumSize(900, 650)
+        self.setMinimumSize(700, 500)
+        # Keep the familiar opening size; the minimum above is only the
+        # floor for small screens.
+        self.resize(900, 650)
 
         self._service = service
         self._current_path: Path | None = (
@@ -216,7 +220,8 @@ class ExportPreviewWindow(QMainWindow):
         layout = QVBoxLayout(central)
 
         # --- Toolbar ---
-        toolbar = QHBoxLayout()
+        toolbar_container = QWidget(self)
+        toolbar = FlowLayout(toolbar_container)
 
         self._add_btn = QPushButton(self.tr("+ Add Video Recording\u2026"))
         self._add_btn.clicked.connect(self._on_add_video_recording)
@@ -256,8 +261,6 @@ class ExportPreviewWindow(QMainWindow):
         self._screenshots_btn.setEnabled(False)
         toolbar.addWidget(self._screenshots_btn)
 
-        toolbar.addStretch()
-
         self._export_pdf_btn = QPushButton(self.tr("Export PDF\u2026"))
         self._export_pdf_btn.clicked.connect(self._on_export_pdf)
         toolbar.addWidget(self._export_pdf_btn)
@@ -278,8 +281,6 @@ class ExportPreviewWindow(QMainWindow):
         self._busy_label.hide()
         toolbar.addWidget(self._busy_label)
 
-        toolbar_container = QWidget(self)
-        toolbar_container.setLayout(toolbar)
         layout.addWidget(toolbar_container)
         self._toolbar = toolbar_container
 

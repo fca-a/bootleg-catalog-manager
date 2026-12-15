@@ -14,12 +14,19 @@ from bootleg_catalog.core.export_session_service import (
 from bootleg_catalog.core.layout_manager import default_layout
 from bootleg_catalog.core.recent_sessions import RecentSessions
 from bootleg_catalog.core.session_store import SessionStoreError, evict_cache
-from bootleg_catalog.core.settings_service import load_settings
+from bootleg_catalog.core.settings_service import AppSettings, load_settings
+from bootleg_catalog.ui.dialogs.ffmpeg_setup_dialog import FFmpegSetupDialog
 from bootleg_catalog.ui.dialogs.layout_designer_dialog import LayoutDesignerDialog
 from bootleg_catalog.ui.dialogs.session_chooser_dialog import SessionChooserDialog
 from bootleg_catalog.ui.dialogs.startup_chooser_dialog import StartupChooserDialog
 from bootleg_catalog.ui.export_preview_window import ExportPreviewWindow
 from bootleg_catalog.ui.theme import apply_theme
+from bootleg_catalog.utils.ffmpeg import (
+    FFmpegError,
+    FFprobeError,
+    resolve_ffmpeg,
+    resolve_ffprobe,
+)
 from bootleg_catalog.utils.logging import get_logger, setup_logging
 
 
@@ -28,12 +35,17 @@ def main(argv: list[str] | None = None) -> int:
     logger = get_logger()
     args = sys.argv if argv is None else argv
     app = BootlegCatalogApplication(args)
+    settings = load_settings()
     # Saved UI language — installed before any window is constructed.
     # The switch is restart-only: no dynamic retranslation.
     from bootleg_catalog.i18n.translator import install_translator
-    install_translator(app, load_settings().language)
+    install_translator(app, settings.language)
     # Saved theme — applied before any window (startup dialogs included).
-    apply_theme(app, load_settings().theme)
+    apply_theme(app, settings.theme)
+
+    # First-run FFmpeg check.  Runs after the theme so the setup dialog
+    # inherits it, and before the chooser/window that may need FFmpeg.
+    _check_ffmpeg_setup(settings)
 
     # Drop screenshot-cache directories left behind by past
     # sessions.  No session is open yet, so keep_paths is None; this is
@@ -55,6 +67,30 @@ def main(argv: list[str] | None = None) -> int:
     window.show()
     logger.info("Application started")
     return app.exec()
+
+
+def _check_ffmpeg_setup(settings: AppSettings) -> None:
+    """Offer the first-run setup dialog only when a tool is missing.
+
+    Resolution honours the explicit settings paths, ``FFMPEG_PATH`` /
+    ``FFPROBE_PATH``, ``PATH`` and the OS fallback locations.  A
+    configured-but-broken explicit path is a Settings problem, not a
+    first-run setup problem: those errors surface when the feature is
+    used, so the dialog is reserved for tools that are not configured
+    at all.
+    """
+    missing = False
+    try:
+        resolve_ffmpeg(settings.ffmpeg_path or None)
+    except FFmpegError:
+        missing = not settings.ffmpeg_path
+    try:
+        resolve_ffprobe(settings.ffprobe_path or None)
+    except FFprobeError:
+        missing = missing or not settings.ffprobe_path
+    if not missing:
+        return
+    FFmpegSetupDialog(settings).exec()
 
 
 def _resolve_startup_session() -> tuple[ExportSessionService, Path | None] | None:

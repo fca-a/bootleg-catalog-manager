@@ -5146,3 +5146,63 @@ class TestPreviewChromeBandColors:
         finally:
             qt_app.setStyleSheet(original_sheet)
             qt_app.setPalette(original_palette)
+
+
+class TestSmallScreenFit:
+    """Port-3a: the window and dialogs fit a 1366x768 laptop."""
+
+    def test_minimum_size_fits_768(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        try:
+            assert win.minimumWidth() <= 700
+            assert win.minimumHeight() <= 500
+        finally:
+            win.close()
+
+    def test_toolbar_is_flow_layout(self, qt_app) -> None:
+        from bootleg_catalog.ui.widgets.flow_layout import FlowLayout
+
+        win = ExportPreviewWindow(_make_service())
+        try:
+            assert isinstance(win._toolbar.layout(), FlowLayout)
+        finally:
+            win.close()
+
+    def test_clamp_to_screen(self, qt_app) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QDialog
+
+        from bootleg_catalog.ui.screen_fit import clamp_to_screen
+
+        def _screen(width: int, height: int):
+            screen = MagicMock()
+            screen.availableGeometry.return_value = QRect(0, 0, width, height)
+            return screen
+
+        dialog = QDialog()
+        try:
+            # 1366x768 laptop: 728 px available after a 40 px taskbar.
+            dialog.setMinimumSize(400, 800)
+            dialog.resize(1200, 900)
+            with patch(
+                "bootleg_catalog.ui.screen_fit.QGuiApplication.primaryScreen",
+                return_value=_screen(1366, 728),
+            ):
+                clamp_to_screen(dialog)
+            assert dialog.height() <= 618
+            assert dialog.width() <= 1229
+
+            # Larger screen: the same dialog is allowed more room.
+            dialog.setMinimumSize(400, 800)
+            dialog.resize(1200, 900)
+            with patch(
+                "bootleg_catalog.ui.screen_fit.QGuiApplication.primaryScreen",
+                return_value=_screen(1920, 1040),
+            ):
+                clamp_to_screen(dialog)
+            assert dialog.height() <= 884
+            assert dialog.width() <= 1728
+        finally:
+            dialog.close()

@@ -53,6 +53,7 @@ from bootleg_catalog.core.screenshot_generator import (
 )
 from bootleg_catalog.core.settings_service import load_settings
 from bootleg_catalog.models.export_recording import ExportRecording
+from bootleg_catalog.ui.screen_fit import clamp_to_screen
 from bootleg_catalog.ui.workers.screenshot_worker import ScreenshotWorker
 
 _IMAGE_FILTER = "Images (*.jpg *.jpeg *.png *.webp)"
@@ -174,6 +175,8 @@ class ScreenshotManagerDialog(QDialog):
         layout.addWidget(self._buttons)
 
         self._rebuild()
+
+        clamp_to_screen(self)
 
     # -- Result accessors ----------------------------------------------------
 

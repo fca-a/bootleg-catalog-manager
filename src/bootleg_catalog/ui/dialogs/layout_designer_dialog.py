@@ -54,6 +54,7 @@ from bootleg_catalog.models.layout_model import (
     page_size_dimensions_mm,
 )
 from bootleg_catalog.ui.dialogs.header_footer_dialog import HeaderFooterDialog
+from bootleg_catalog.ui.screen_fit import clamp_to_screen
 from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
 from bootleg_catalog.ui.widgets.layout_editor_view import (
     FIELD_TOKEN_RE,
@@ -163,7 +164,7 @@ class LayoutDesignerDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(self.tr("Layout Designer"))
-        self.setMinimumSize(1100, 700)
+        self.setMinimumSize(600, 480)
         self.setModal(True)
 
         self._input_layout = layout
@@ -243,6 +244,8 @@ class LayoutDesignerDialog(QDialog):
         # Initial preview
         self._update_preview()
         self._update_validation()
+
+        clamp_to_screen(self)
 
         # Open maximized so the preview page is legible.
         self.showMaximized()

@@ -76,6 +76,29 @@ def detect_rip(folder_path: str | Path) -> RipScanResult | None:
         if m2ts:
             return RipScanResult(str(folder), "bluray", m2ts, _total_size(folder))
 
+        # Direct content: some rips are a folder whose own files are the
+        # VIDEO_TS/BDMV contents (e.g. VIDEO_TS.IFO + VTS_*.VOB at the top).
+        if _has_file(folder, "VIDEO_TS.IFO", "VIDEO_TS.BUP"):
+            direct_vobs = _video_files_multi(
+                folder, (".vob", ".mpg", ".mpeg"),
+            )
+            if direct_vobs:
+                return RipScanResult(
+                    str(folder), "dvd", direct_vobs, _total_size(folder),
+                )
+
+        if _has_file(folder, "index.bdmv", "MovieObject.bdmv"):
+            direct_streams = _bluray_streams(folder)
+            if not direct_streams:
+                direct_streams = _video_files_multi(
+                    folder, (".m2ts", ".mts", ".ts"),
+                )
+            if direct_streams:
+                return RipScanResult(
+                    str(folder), "bluray", direct_streams,
+                    _total_size(folder),
+                )
+
         if folder.name == "VIDEO_TS":
             own_vobs = _video_files(folder, ".vob")
             if own_vobs:
@@ -159,6 +182,36 @@ def _video_files(directory: Path, suffix: str) -> list[str]:
     return sorted(found)
 
 
+def _video_files_multi(
+    directory: Path, suffixes: tuple[str, ...],
+) -> list[str]:
+    """Sorted absolute paths of regular files matching any *suffixes*."""
+    found: list[str] = []
+    for suffix in suffixes:
+        found.extend(_video_files(directory, suffix))
+    return sorted(found)
+
+
+def _has_file(directory: Path, *names: str) -> bool:
+    """True when *directory* directly contains one of *names*.
+
+    Matching is case-insensitive: rips mix ``VIDEO_TS.IFO`` and
+    ``video_ts.ifo`` freely.
+    """
+    wanted = {name.lower() for name in names}
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        try:
+            if entry.is_file() and entry.name.lower() in wanted:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _bluray_streams(bdmv: Path) -> list[str]:
     """Video streams of a BDMV folder, sorted.
 
@@ -215,4 +268,6 @@ def _has_rip_structure(folder: Path) -> bool:
         or (folder / "BDMV").is_dir()
         or folder.name == "VIDEO_TS"
         or folder.name == "BDMV"
+        or _has_file(folder, "VIDEO_TS.IFO", "VIDEO_TS.BUP")
+        or _has_file(folder, "index.bdmv", "MovieObject.bdmv")
     )

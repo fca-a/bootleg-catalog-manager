@@ -375,3 +375,60 @@ def test_scanner_accepts_mpg_and_m2ts_extensions() -> None:
     assert is_supported_video("show.mpg")
     assert is_supported_video("BDMV/STREAM/00000.M2TS")
     assert not is_supported_video("notes.txt")
+
+
+# ---------------------------------------------------------------------------
+# Direct content: VIDEO_TS/BDMV files inside the selected folder itself
+# ---------------------------------------------------------------------------
+
+def _make_direct_video_ts(root: Path) -> Path:
+    """The selected folder holds VIDEO_TS.IFO + VOB streams directly."""
+    (root / "VIDEO_TS.IFO").write_bytes(b"I" * 5)
+    (root / "VTS_01_0.VOB").write_bytes(b"V" * 10)
+    (root / "VTS_01_1.VOB").write_bytes(b"V" * 20)
+    return root
+
+
+def test_rip_detected_when_folder_contains_video_ts_ifo(
+    tmp_path: Path,
+) -> None:
+    root = _make_direct_video_ts(tmp_path)
+
+    result = scan_rip_folder(root)
+
+    assert result.folder_path == str(root.absolute())
+    assert result.rip_kind == "dvd"
+    assert [Path(p).name for p in result.video_files] == [
+        "VTS_01_0.VOB",
+        "VTS_01_1.VOB",
+    ]
+
+
+def test_rip_detected_with_video_ts_subfolder_still_works(
+    tmp_path: Path,
+) -> None:
+    root = _make_dvd_rip(tmp_path)
+
+    result = scan_rip_folder(root)
+
+    assert result.folder_path == str(root.absolute())
+    assert result.rip_kind == "dvd"
+    assert [Path(p).name for p in result.video_files] == [
+        "VTS_01_1.VOB",
+        "VTS_01_2.VOB",
+    ]
+
+
+def test_not_a_rip_when_empty_folder(tmp_path: Path) -> None:
+    with pytest.raises(RipScanError, match="Not a rip folder"):
+        scan_rip_folder(tmp_path)
+
+
+def test_direct_video_ts_marker_is_case_insensitive(tmp_path: Path) -> None:
+    (tmp_path / "video_ts.ifo").write_bytes(b"I" * 5)
+    (tmp_path / "vts_01_1.vob").write_bytes(b"V" * 10)
+
+    result = scan_rip_folder(tmp_path)
+
+    assert result.rip_kind == "dvd"
+    assert [Path(p).name for p in result.video_files] == ["vts_01_1.vob"]

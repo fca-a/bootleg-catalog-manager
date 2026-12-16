@@ -46,6 +46,7 @@ class SettingsDialog(QDialog):
             quality_suggestions=list(settings.quality_suggestions),
             nft_until_text=settings.nft_until_text,
             language=settings.language,
+            last_dirs=dict(settings.last_dirs),
         )
 
         # Scrollable content: at 1366x768 the full form is taller than the

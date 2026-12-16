@@ -78,6 +78,18 @@ from bootleg_catalog.ui.dialogs.rip_metadata_dialog import (
 )
 from bootleg_catalog.ui.dialogs.screenshot_manager_dialog import ScreenshotManagerDialog
 from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+from bootleg_catalog.ui.dir_memory import (
+    ADD_VIDEO,
+    ADD_AUDIO,
+    DEBUG_REPORT,
+    EXPORT_DOCX,
+    EXPORT_PDF,
+    EXPORT_XLSX,
+    OPEN_SESSION,
+    SAVE_SESSION,
+    last_dir,
+    remember_dir,
+)
 from bootleg_catalog.ui.theme import apply_theme, current_theme
 from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
 from bootleg_catalog.ui.widgets.flow_layout import FlowLayout
@@ -97,6 +109,15 @@ def _plural(count: int, singular: str, plural: str) -> str:
     return singular if count == 1 else plural
 
 
+def _make_toolbar_gap(parent: QWidget) -> QWidget:
+    """Return an invisible 14 px spacer between toolbar groups."""
+    gap = QWidget(parent)
+    gap.setFixedWidth(14)
+    gap.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    gap.setStyleSheet("background-color: transparent;")
+    return gap
+
+
 #: File-dialog filter for "+ Add Audio Recording…" single-file mode
 #: (mirrors the video filter on _on_add_recording's picker).
 _AUDIO_FILE_FILTER = (
@@ -106,13 +127,15 @@ _AUDIO_FILE_FILTER = (
 
 
 class AddMediaSourceDialog(QDialog):
-    """Ask whether a new recording comes from a single file or a folder.
+    """Ask where a new recording comes from.
 
-    Shared by "+ Add Video Recording…" and "+ Add Audio Recording…";
-    *kind* only decides the wording — and that video's folder pick is
-    the rip scanner.  :attr:`result_choice` returns ``"file"`` or
-    ``"folder"`` after ``Accepted`` and ``None`` otherwise, mirroring
-    :class:`RipMetadataDialog`'s result-accessor style.
+    Shared by "+ Add Video Recording…" and "+ Add Audio Recording…".
+    Video offers a single file, a rip folder, or a multi-part rip
+    (several rip folders merged into one recording); audio offers a
+    single file or a folder.  :attr:`result_choice` returns ``"file"``,
+    ``"folder"`` or (video only) ``"multipart"`` after ``Accepted`` and
+    ``None`` otherwise, mirroring :class:`RipMetadataDialog`'s
+    result-accessor style.
     """
 
     def __init__(self, kind: str, parent: QWidget | None = None) -> None:
@@ -122,23 +145,35 @@ class AddMediaSourceDialog(QDialog):
         self.setWindowTitle(self.tr("Add %1 recording").replace("%1", kind))
 
         layout = QVBoxLayout(self)
-        layout.addWidget(
-            QLabel(
-                f"Add a {kind} recording from a single file or a folder.",
-                self,
-            ),
-        )
+        if kind == "video":
+            label_text = self.tr(
+                "Add a video recording from a single file, a rip folder, "
+                "or multiple rip folders.",
+            )
+        else:
+            label_text = self.tr(
+                "Add an audio recording from a single file or a folder.",
+            )
+        layout.addWidget(QLabel(label_text, self))
 
         self._buttons = QDialogButtonBox(parent=self)
         file_btn = self._buttons.addButton(
-            "Single file\u2026",
+            self.tr("Single file\u2026"),
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
-        folder_label = "Rip Folder\u2026" if kind == "video" else "Folder\u2026"
+        folder_label = (
+            self.tr("Rip Folder\u2026") if kind == "video" else self.tr("Folder\u2026")
+        )
         folder_btn = self._buttons.addButton(
             folder_label,
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
+        multipart_btn = None
+        if kind == "video":
+            multipart_btn = self._buttons.addButton(
+                self.tr("Multi-Part Rip\u2026"),
+                QDialogButtonBox.ButtonRole.AcceptRole,
+            )
         self._buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         # One click = one decision: the choice is recorded and the
         # dialog accepted right away, so ``accepted`` needs no wiring.
@@ -148,6 +183,10 @@ class AddMediaSourceDialog(QDialog):
         folder_btn.clicked.connect(
             lambda _checked=False: self._choose("folder"),
         )
+        if multipart_btn is not None:
+            multipart_btn.clicked.connect(
+                lambda _checked=False: self._choose("multipart"),
+            )
         self._buttons.rejected.connect(self.reject)
         layout.addWidget(self._buttons)
 
@@ -158,7 +197,7 @@ class AddMediaSourceDialog(QDialog):
 
     @property
     def result_choice(self) -> str | None:
-        """``"file"``/``"folder"`` after ``Accepted``; ``None`` otherwise."""
+        """``"file"``/``"folder"``/``"multipart"`` after accept; else ``None``."""
         if self.result() != QDialog.DialogCode.Accepted:
             return None
         return self._choice
@@ -234,23 +273,17 @@ class ExportPreviewWindow(QMainWindow):
         toolbar_container = QWidget(self)
         toolbar = FlowLayout(toolbar_container)
 
-        self._add_btn = QPushButton(self.tr("+ Add Video Recording\u2026"))
-        self._add_btn.clicked.connect(self._on_add_video_recording)
-        toolbar.addWidget(self._add_btn)
+        self._add_video_btn = QPushButton(self.tr("+ Add Video Recording\u2026"))
+        self._add_video_btn.clicked.connect(self._on_add_video_recording)
+        toolbar.addWidget(self._add_video_btn)
+        # Backwards-compatible alias for the original attribute name.
+        self._add_btn = self._add_video_btn
 
         self._add_audio_btn = QPushButton(self.tr("+ Add Audio Recording\u2026"))
         self._add_audio_btn.clicked.connect(self._on_add_audio_recording)
         toolbar.addWidget(self._add_audio_btn)
 
-        self._add_folder_btn = QPushButton(self.tr("+ Add from Folder\u2026"))
-        self._add_folder_btn.clicked.connect(self._on_add_from_folder)
-        toolbar.addWidget(self._add_folder_btn)
-
-        self._add_multipart_rip_btn = QPushButton(
-            self.tr("+ Multi-Part Rip\u2026"),
-        )
-        self._add_multipart_rip_btn.clicked.connect(self._on_add_multipart_rip)
-        toolbar.addWidget(self._add_multipart_rip_btn)
+        toolbar.addWidget(_make_toolbar_gap(toolbar_container))
 
         self._edit_layout_btn = QPushButton(self.tr("Edit Layout\u2026"))
         self._edit_layout_btn.clicked.connect(self.edit_layout_requested)
@@ -271,12 +304,16 @@ class ExportPreviewWindow(QMainWindow):
         self._remove_btn.setEnabled(False)
         toolbar.addWidget(self._remove_btn)
 
+        toolbar.addWidget(_make_toolbar_gap(toolbar_container))
+
         # Manual screenshot attachment; selection-driven like
         # Edit/Remove.
         self._screenshots_btn = QPushButton(self.tr("Screenshots\u2026"))
         self._screenshots_btn.clicked.connect(self._on_manage_screenshots)
         self._screenshots_btn.setEnabled(False)
         toolbar.addWidget(self._screenshots_btn)
+
+        toolbar.addWidget(_make_toolbar_gap(toolbar_container))
 
         self._export_pdf_btn = QPushButton(self.tr("Export PDF\u2026"))
         self._export_pdf_btn.clicked.connect(self._on_export_pdf)
@@ -289,6 +326,8 @@ class ExportPreviewWindow(QMainWindow):
         self._export_docx_btn = QPushButton(self.tr("Export DOCX\u2026"))
         self._export_docx_btn.clicked.connect(self._on_export_docx)
         toolbar.addWidget(self._export_docx_btn)
+
+        toolbar.addWidget(_make_toolbar_gap(toolbar_container))
 
         self._close_btn = QPushButton(self.tr("Close"))
         self._close_btn.clicked.connect(self.close)
@@ -502,14 +541,18 @@ class ExportPreviewWindow(QMainWindow):
 
     def _on_save_as(self) -> None:
         """Prompt for a destination and save the session there."""
+        default_name = self._suggested_session_filename()
+        start_dir = last_dir(SAVE_SESSION)
+        initial = str(Path(start_dir) / default_name) if start_dir else default_name
         path, _ = QFileDialog.getSaveFileName(
             self,
             self.tr("Save Session As"),
-            self._suggested_session_filename(),
+            initial,
             self.tr("Bootleg sessions (*.bootleg)"),
         )
         if not path:
             return  # cancelled — _current_path unchanged
+        remember_dir(SAVE_SESSION, path)
         if not path.endswith(".bootleg"):
             path += ".bootleg"
 
@@ -567,10 +610,12 @@ class ExportPreviewWindow(QMainWindow):
         if not self._confirm_discard():
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, self.tr("Open Session"), "", self.tr("Bootleg sessions (*.bootleg)"),
+            self, self.tr("Open Session"), last_dir(OPEN_SESSION),
+            self.tr("Bootleg sessions (*.bootleg)"),
         )
         if not path:
             return
+        remember_dir(OPEN_SESSION, path)
         try:
             self._service.load(path)
         except (SessionStoreError, ExportSessionServiceError) as exc:
@@ -603,14 +648,18 @@ class ExportPreviewWindow(QMainWindow):
         :func:`build_debug_report`); the real settings path is only
         looked up here, never in tests.
         """
+        default_name = "bootleg-debug-report.json"
+        start_dir = last_dir(DEBUG_REPORT)
+        initial = str(Path(start_dir) / default_name) if start_dir else default_name
         path, _ = QFileDialog.getSaveFileName(
             self,
             self.tr("Generate Debug Report"),
-            "bootleg-debug-report.json",
+            initial,
             self.tr("JSON (*.json)"),
         )
         if not path:
             return
+        remember_dir(DEBUG_REPORT, path)
         if not path.lower().endswith(".json"):
             path += ".json"
         try:
@@ -811,11 +860,12 @@ class ExportPreviewWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             self.tr("Select Media File"),
-            "",
+            last_dir(ADD_VIDEO),
             VIDEO_FILE_FILTER,
         )
         if not paths:
             return
+        remember_dir(ADD_VIDEO, paths[0])
         if len(paths) == 1:
             self._start_background_probe(paths[0])
             return
@@ -830,6 +880,8 @@ class ExportPreviewWindow(QMainWindow):
             self._on_add_recording()
         elif choice == "folder":
             self._on_add_from_folder()
+        elif choice == "multipart":
+            self._on_add_multipart_rip()
 
     def _on_add_audio_recording(self) -> None:
         """File or folder?  Probe audio, then run the shared add dialog.
@@ -843,19 +895,20 @@ class ExportPreviewWindow(QMainWindow):
             path, _ = QFileDialog.getOpenFileName(
                 self,
                 self.tr("Select Audio File"),
-                "",
+                last_dir(ADD_AUDIO),
                 _AUDIO_FILE_FILTER,
             )
         elif choice == "folder":
             path = QFileDialog.getExistingDirectory(
                 self,
                 self.tr("Select Album Folder"),
-                "",
+                last_dir(ADD_AUDIO),
             )
         else:
             return  # cancelled: result_choice is None
         if not path:
             return
+        remember_dir(ADD_AUDIO, path, is_dir=(choice == "folder"))
         try:
             recording = self._service.probe_audio_recording_from_path(path)
         except ExportSessionServiceError as exc:
@@ -1077,18 +1130,14 @@ class ExportPreviewWindow(QMainWindow):
 
     def _on_add_multipart_rip(self) -> None:
         """Pick N rip folders sequentially and add them as ONE recording."""
-        QMessageBox.information(
-            self,
-            self.tr("Multi-Part Rip"),
-            self.tr("Multi-part rip: pick the first folder."),
-        )
         first_folder = QFileDialog.getExistingDirectory(
             self,
             self.tr("Select the first rip folder"),
-            "",
+            last_dir(ADD_VIDEO),
         )
         if not first_folder:
             return
+        remember_dir(ADD_VIDEO, first_folder, is_dir=True)
         first = self._scan_multipart_rip_folder(first_folder)
         if first is None:
             return
@@ -1108,10 +1157,11 @@ class ExportPreviewWindow(QMainWindow):
             folder = QFileDialog.getExistingDirectory(
                 self,
                 self.tr("Select another rip folder"),
-                "",
+                last_dir(ADD_VIDEO),
             )
             if not folder:
                 return
+            remember_dir(ADD_VIDEO, folder, is_dir=True)
             result = self._scan_multipart_rip_folder(folder)
             if result is None:
                 return
@@ -1280,10 +1330,11 @@ class ExportPreviewWindow(QMainWindow):
         directory = QFileDialog.getExistingDirectory(
             self,
             self.tr("Select Rip Folder"),
-            "",
+            last_dir(ADD_VIDEO),
         )
         if not directory:
             return
+        remember_dir(ADD_VIDEO, directory, is_dir=True)
         self._set_busy("Scanning rip\u2026")
         thread = QThread(self)
         worker = RipScanWorker(directory)
@@ -1576,14 +1627,18 @@ class ExportPreviewWindow(QMainWindow):
         would be swallowed silently by PySide6.  Failures are
         logged and shown; a missing ``.pdf`` suffix is appended.
         """
+        default_name = "bootleg-export.pdf"
+        start_dir = last_dir(EXPORT_PDF)
+        initial = str(Path(start_dir) / default_name) if start_dir else default_name
         path, _ = QFileDialog.getSaveFileName(
             self,
             self.tr("Export PDF"),
-            "bootleg-export.pdf",
+            initial,
             self.tr("PDF Files (*.pdf)"),
         )
         if not path:
             return
+        remember_dir(EXPORT_PDF, path)
         if not path.lower().endswith(".pdf"):
             path += ".pdf"
 
@@ -1607,14 +1662,18 @@ class ExportPreviewWindow(QMainWindow):
 
     def _on_export_xlsx(self) -> None:
         """Export the current session as XLSX."""
+        default_name = "bootleg-export.xlsx"
+        start_dir = last_dir(EXPORT_XLSX)
+        initial = str(Path(start_dir) / default_name) if start_dir else default_name
         path, _ = QFileDialog.getSaveFileName(
             self,
             self.tr("Export XLSX"),
-            "bootleg-export.xlsx",
+            initial,
             self.tr("XLSX Files (*.xlsx)"),
         )
         if not path:
             return
+        remember_dir(EXPORT_XLSX, path)
 
         document = self._service.build_document()
         screenshots = self._build_screenshots_dict()
@@ -1648,14 +1707,18 @@ class ExportPreviewWindow(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        default_name = "bootleg-export.docx"
+        start_dir = last_dir(EXPORT_DOCX)
+        initial = str(Path(start_dir) / default_name) if start_dir else default_name
         path, _ = QFileDialog.getSaveFileName(
             self,
             self.tr("Export DOCX"),
-            "bootleg-export.docx",
+            initial,
             self.tr("Word Document (*.docx)"),
         )
         if not path:
             return
+        remember_dir(EXPORT_DOCX, path)
         if not path.lower().endswith(".docx"):
             path += ".docx"
 

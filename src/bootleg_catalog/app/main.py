@@ -35,6 +35,10 @@ def main(argv: list[str] | None = None) -> int:
     logger = get_logger()
     args = sys.argv if argv is None else argv
     app = BootlegCatalogApplication(args)
+    # Non-Windows platforms use Fusion so dialog buttons follow the
+    # cross-platform order.  Windows keeps its native style and order.
+    if sys.platform != "win32":
+        app.setStyle("Fusion")
     settings = load_settings()
     # Saved UI language — installed before any window is constructed.
     # The switch is restart-only: no dynamic retranslation.

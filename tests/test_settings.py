@@ -69,6 +69,16 @@ class TestAppSettings:
         assert s.ffmpeg_path == "/x"
         assert s.ffprobe_path == ""
 
+    def test_last_dirs_roundtrip_and_missing_defaults(self) -> None:
+        dirs = {"add_video": "/rips", "export_pdf": "/exports"}
+        s = AppSettings(last_dirs=dirs)
+        d = s.to_dict()
+        assert d["last_dirs"] == dirs
+        assert AppSettings.from_dict(d).last_dirs == dirs
+        assert AppSettings.from_dict({}).last_dirs == {}
+        assert AppSettings.from_dict({"last_dirs": "bad"}).last_dirs == {}
+        assert AppSettings(last_dirs=dict(dirs)) == s
+
 
 class TestTheme:
     """UI theme setting (White / Modern / Dark)."""

@@ -132,6 +132,8 @@ class AppSettings:
     nft_until_text: str = "until"
     # UI language: "en" (source, default) or "es" (Spanish).
     language: str = "en"
+    # Last-used directory per file-dialog action (see ui.dir_memory).
+    last_dirs: dict[str, str] = field(default_factory=dict)
 
     # Explicit __eq__ so mutable default_factory lists are compared by value.
     def __eq__(self, other: object) -> bool:
@@ -147,6 +149,7 @@ class AppSettings:
             and self.trade_status_suggestions == other.trade_status_suggestions
             and self.nft_until_text == other.nft_until_text
             and self.language == other.language
+            and self.last_dirs == other.last_dirs
         )
 
     def to_dict(self) -> dict:
@@ -156,6 +159,7 @@ class AppSettings:
             "theme": self.theme,
             "nft_until_text": self.nft_until_text,
             "language": self.language,
+            "last_dirs": dict(self.last_dirs),
             "suggestion_lists": {
                 "type": list(self.type_suggestions),
                 "source": list(self.source_suggestions),
@@ -201,12 +205,24 @@ class AppSettings:
         if language not in ("en", "es"):
             language = "en"
 
+        # Missing/malformed directory memory falls back to an empty map;
+        # only string keys and values are retained.
+        raw_last_dirs = data.get("last_dirs")
+        last_dirs: dict[str, str] = {}
+        if isinstance(raw_last_dirs, dict):
+            last_dirs = {
+                key: value
+                for key, value in raw_last_dirs.items()
+                if isinstance(key, str) and isinstance(value, str)
+            }
+
         return cls(
             ffmpeg_path=data.get("ffmpeg_path", ""),
             ffprobe_path=data.get("ffprobe_path", ""),
             theme=theme,
             nft_until_text=nft_until_text,
             language=language,
+            last_dirs=last_dirs,
             type_suggestions=type_suggestions if type_suggestions is not None else list(DEFAULT_TYPE_SUGGESTIONS),
             source_suggestions=source_suggestions if source_suggestions is not None else list(DEFAULT_SOURCE_SUGGESTIONS),
             quality_suggestions=quality_suggestions if quality_suggestions is not None else list(DEFAULT_QUALITY_SUGGESTIONS),

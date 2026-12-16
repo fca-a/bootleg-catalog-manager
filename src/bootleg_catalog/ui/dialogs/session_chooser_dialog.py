@@ -18,6 +18,11 @@ from PySide6.QtWidgets import (
 )
 
 from bootleg_catalog.core.recent_sessions import RecentSessions
+from bootleg_catalog.ui.dir_memory import (
+    OPEN_SESSION,
+    last_dir,
+    remember_dir,
+)
 
 
 class SessionChooserDialog(QDialog):
@@ -107,8 +112,10 @@ class SessionChooserDialog(QDialog):
 
     def _on_browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, self.tr("Open Session"), "", self.tr("Bootleg sessions (*.bootleg)"),
+            self, self.tr("Open Session"), last_dir(OPEN_SESSION),
+            self.tr("Bootleg sessions (*.bootleg)"),
         )
         if path:
+            remember_dir(OPEN_SESSION, path)
             self._selected_path = path
             self.accept()

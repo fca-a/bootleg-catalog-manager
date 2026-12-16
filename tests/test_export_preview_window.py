@@ -2287,6 +2287,43 @@ class TestExportPreviewWindow:
 
 
 # ---------------------------------------------------------------------------
+# AddMediaSourceDialog options (video: file / rip folder / multi-part rip)
+# ---------------------------------------------------------------------------
+
+
+class TestAddMediaSourceDialogOptions:
+    """The merged media-source dialog: video has three choices, audio two."""
+
+    def test_video_dialog_offers_multipart_rip(self, qt_app) -> None:
+        from bootleg_catalog.ui.export_preview_window import AddMediaSourceDialog
+
+        dialog = AddMediaSourceDialog("video")
+        labels = [button.text() for button in dialog._buttons.buttons()]
+        assert len(labels) == 4  # three choices + Cancel
+        assert "Single file\u2026" in labels
+        assert "Rip Folder\u2026" in labels
+        assert "Multi-Part Rip\u2026" in labels
+
+    def test_audio_dialog_has_no_multipart_option(self, qt_app) -> None:
+        from bootleg_catalog.ui.export_preview_window import AddMediaSourceDialog
+
+        dialog = AddMediaSourceDialog("audio")
+        labels = [button.text() for button in dialog._buttons.buttons()]
+        assert len(labels) == 3  # two choices + Cancel
+        assert "Single file\u2026" in labels
+        assert "Folder\u2026" in labels
+        assert "Multi-Part Rip\u2026" not in labels
+
+    def test_video_multipart_choice_routes_to_multipart_flow(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        with patch.object(
+            win, "_ask_media_source", return_value="multipart",
+        ), patch.object(win, "_on_add_multipart_rip") as multipart:
+            win._add_video_btn.click()
+        multipart.assert_called_once_with()
+
+
+# ---------------------------------------------------------------------------
 # + Add Audio Recording… (source dialog → audio probe → add)
 # ---------------------------------------------------------------------------
 
@@ -3519,6 +3556,15 @@ class TestAddFromFolderFlow:
     machinery (kept for L15.6) must keep working.
     """
 
+    @pytest.fixture(autouse=True)
+    def _video_button_chooses_folder(self, monkeypatch):
+        """The merged video button opens the source dialog; pick folder."""
+        monkeypatch.setattr(
+            ExportPreviewWindow,
+            "_ask_media_source",
+            lambda self, kind: "folder",
+        )
+
     def test_folder_button_locks_toolbar_and_starts_scanner(self, qt_app) -> None:
         """Clicking + Add from Folder… locks the toolbar and starts the scan."""
         service = _make_service()
@@ -3533,7 +3579,7 @@ class TestAddFromFolderFlow:
             "bootleg_catalog.ui.export_preview_window.RipScanWorker",
             _SilentRipScanWorker,
         ):
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         assert isinstance(win._rip_thread, _SyncQThread)
         assert win._rip_thread.start_called
@@ -3567,7 +3613,7 @@ class TestAddFromFolderFlow:
         ) as mock_question, patch(
             "bootleg_catalog.ui.export_preview_window.QMessageBox.warning",
         ) as mock_warning:
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         mock_scan.assert_called_once_with("C:/rip")
         mock_info.assert_called_once()
@@ -3604,7 +3650,7 @@ class TestAddFromFolderFlow:
         ) as mock_question, patch(
             "bootleg_catalog.ui.export_preview_window.QMessageBox.warning",
         ) as mock_warning:
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         mock_question.assert_called_once()
         assert mock_question.call_args.args[2] == (
@@ -3689,7 +3735,7 @@ class TestAddFromFolderFlow:
             )
             mock_meta.return_value.result_format = "VIDEO_TS"
             mock_meta.return_value.result_duration_text = ""
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         # Technical fields came from probing the FIRST video file only.
         mock_probe.assert_called_once_with(paths[0])
@@ -3762,7 +3808,7 @@ class TestAddFromFolderFlow:
             )
             mock_meta.return_value.result_format = "VIDEO_TS"
             mock_meta.return_value.result_duration_text = ""
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         mock_dialog.assert_not_called()
         mock_info.assert_not_called()
@@ -3832,7 +3878,7 @@ class TestAddFromFolderFlow:
             )
             mock_meta.return_value.result_format = "VIDEO_TS"
             mock_meta.return_value.result_duration_text = ""
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         mock_warning.assert_not_called()
         mock_info.assert_called_once()
@@ -3892,7 +3938,7 @@ class TestAddFromFolderFlow:
         ), patch(
             "bootleg_catalog.ui.export_preview_window.AddRecordingDialog",
         ):
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         mock_meta.assert_called_once()
         assert order == ["metadata", "probe"]
@@ -3932,7 +3978,7 @@ class TestAddFromFolderFlow:
             "bootleg_catalog.ui.export_preview_window.AddRecordingDialog",
         ) as mock_add:
             # Default MagicMock exec() != Accepted: the dialog "cancelled".
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         mock_meta.assert_called_once()
         mock_probe.assert_not_called()
@@ -3993,7 +4039,7 @@ class TestAddFromFolderFlow:
             "bootleg_catalog.ui.export_preview_window.AddRecordingDialog",
             side_effect=fake_dialog,
         ):
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         assert service.session.recording_count == 1
         added = service.session.recordings[0]
@@ -4050,7 +4096,7 @@ class TestAddFromFolderFlow:
             "bootleg_catalog.ui.export_preview_window.AddRecordingDialog",
             side_effect=fake_dialog,
         ):
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         assert service.session.recording_count == 1
         added = service.session.recordings[0]
@@ -4132,7 +4178,7 @@ class TestAddFromFolderFlow:
         ) as mock_question, patch(
             "bootleg_catalog.ui.export_preview_window.QMessageBox.warning",
         ) as mock_warning:
-            win._add_folder_btn.click()
+            win._add_video_btn.click()
 
         mock_warning.assert_called_once()
         assert mock_warning.call_args.args[1] == "Rip Error"

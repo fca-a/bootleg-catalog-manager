@@ -53,6 +53,11 @@ from bootleg_catalog.core.screenshot_generator import (
 )
 from bootleg_catalog.core.settings_service import load_settings
 from bootleg_catalog.models.export_recording import ExportRecording
+from bootleg_catalog.ui.dir_memory import (
+    ADD_SCREENSHOT,
+    last_dir,
+    remember_dir,
+)
 from bootleg_catalog.ui.screen_fit import clamp_to_screen
 from bootleg_catalog.ui.workers.screenshot_worker import ScreenshotWorker
 
@@ -335,9 +340,12 @@ class ScreenshotManagerDialog(QDialog):
 
     def _pick_image(self) -> str | None:
         """Open the image picker; ``None`` on cancel or a listed path."""
-        path, _ = QFileDialog.getOpenFileName(self, self.tr("Add Image"), "", _IMAGE_FILTER)
+        path, _ = QFileDialog.getOpenFileName(
+            self, self.tr("Add Image"), last_dir(ADD_SCREENSHOT), _IMAGE_FILTER,
+        )
         if not path:
             return None
+        remember_dir(ADD_SCREENSHOT, path)
         if path in self._paths:
             return None  # one row per path
         return path

@@ -69,6 +69,11 @@ from bootleg_catalog.models.layout_model import (
     LogoSlot,
     TextSlot,
 )
+from bootleg_catalog.ui.dir_memory import (
+    LAYOUT_LOGO,
+    last_dir,
+    remember_dir,
+)
 from bootleg_catalog.utils.paths import app_data_dir
 
 
@@ -486,10 +491,11 @@ class HeaderFooterDialog(QDialog):
     def _on_choose_logo(self, prefix: str, key: str) -> None:
         """Ask for an image and remember it as this slot's pending logo."""
         chosen, _ = QFileDialog.getOpenFileName(
-            self, self.tr("Choose Logo Image"), "", _LOGO_FILTER
+            self, self.tr("Choose Logo Image"), last_dir(LAYOUT_LOGO), _LOGO_FILTER
         )
         if not chosen:
             return                          # file dialog cancelled
+        remember_dir(LAYOUT_LOGO, chosen)
         source = Path(chosen).absolute()
         self._pending_logos[f"{prefix}.{key}"] = source
         preview = self._side_for(prefix).logo_previews[key]

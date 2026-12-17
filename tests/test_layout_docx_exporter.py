@@ -1096,3 +1096,24 @@ class TestLayoutDOCXExport:
             p.paragraph_format.keep_with_next is True
             for p in paragraphs[:-1]
         )
+
+
+def test_divider_mark_is_styled_paragraph_not_heading(tmp_path: Path) -> None:
+    import docx
+    from bootleg_catalog.models.resolved_export import ResolvedMark
+
+    rec = _make_resolved_recording()
+    doc_model = _make_document(recordings=[rec])
+    doc_model.marks = [ResolvedMark("divider", "Intervalo", 0)]
+    out = tmp_path / "divider.docx"
+    export_layout_docx(doc_model, out)
+    doc = docx.Document(out)
+    matches = [p for p in doc.paragraphs if p.text == "Intervalo"]
+    assert len(matches) == 1
+    paragraph = matches[0]
+    assert not paragraph.style.name.lower().startswith("heading")
+    assert paragraph.runs[0].bold is True
+    assert paragraph.runs[0].font.size == Pt(14)
+    shd = paragraph._p.find(qn("w:pPr") + "/" + qn("w:shd"))
+    assert shd is not None
+    assert shd.get(qn("w:fill")).lower() == "cccccc"

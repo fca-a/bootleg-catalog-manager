@@ -3633,3 +3633,51 @@ class TestSeparatorFallback:
         assert "Arial" in html
         assert html.count("<hr") == 1
         assert "\u2500" not in html
+
+
+def test_divider_marks_follow_flow_order_and_style() -> None:
+    from bootleg_catalog.core.layout_pdf_exporter import build_document_html
+    from bootleg_catalog.models.resolved_export import ResolvedMark
+
+    layout = _make_layout(
+        page_config=PageConfig(show_header_background_color="#ABCDEF"),
+        divider_header_style=ElementStyle(font_size=18, bold=True),
+    )
+    rec_a = ResolvedRecording(
+        recording=_make_recording("C:/media/a.mkv"),
+        lines=[ResolvedLine(elements=[ResolvedElement(text="A-BODY")])],
+    )
+    rec_b = ResolvedRecording(
+        recording=_make_recording("C:/media/b.mkv"),
+        lines=[ResolvedLine(elements=[ResolvedElement(text="B-BODY")])],
+    )
+    sections = [
+        ResolvedShowSection(
+            show_name="Show One",
+            header_lines=[ResolvedLine(elements=[ResolvedElement(text="SHOW-ONE")])],
+            recordings=[rec_a],
+        ),
+        ResolvedShowSection(
+            show_name="Show Two",
+            header_lines=[ResolvedLine(elements=[ResolvedElement(text="SHOW-TWO")])],
+            recordings=[rec_b],
+        ),
+    ]
+    doc = ResolvedExportDocument(
+        layout=layout,
+        show_sections=sections,
+        separator="\u2500",
+        marks=[
+            ResolvedMark("divider", "START", 0),
+            ResolvedMark("chapter", "BETWEEN", 1),
+            ResolvedMark("divider", "END", 2),
+        ],
+    )
+    html = build_document_html(doc)
+    order = [html.index(tok) for tok in (
+        "START", "SHOW-ONE", "A-BODY", "BETWEEN", "SHOW-TWO", "B-BODY", "END"
+    )]
+    assert order == sorted(order)
+    assert "background-color:#ABCDEF" in html
+    assert "font-size:18pt" in html
+    assert "font-weight:bold" in html

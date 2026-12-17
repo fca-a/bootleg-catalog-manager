@@ -13,14 +13,21 @@ from dataclasses import replace
 from pathlib import Path
 
 from bootleg_catalog.core.audio_scanner import AudioScanError, scan_audio_folder
-from bootleg_catalog.core.export_session import ExportSession, ExportSessionError
+from bootleg_catalog.core.export_session import (
+    ExportSession,
+    ExportSessionError,
+    SessionMark,
+)
 from bootleg_catalog.core.layout_resolver import LayoutResolver
 from bootleg_catalog.core.layout_service import screenshots_for_recording
 from bootleg_catalog.core.session_store import SessionData, load_session, save_session
 from bootleg_catalog.core.show_grouper import group_by_show
 from bootleg_catalog.models.export_recording import ExportRecording
 from bootleg_catalog.models.layout_model import LayoutModel
-from bootleg_catalog.models.resolved_export import ResolvedExportDocument
+from bootleg_catalog.models.resolved_export import (
+    ResolvedExportDocument,
+    ResolvedMark,
+)
 from bootleg_catalog.utils.ffmpeg import FFprobeError, probe
 
 
@@ -310,6 +317,37 @@ class ExportSessionService:
         self._dirty = True
         return removed
 
+    # -- Mark management -----------------------------------------------------
+
+    def add_mark(self, mark: SessionMark) -> None:
+        """Insert a free-position mark and mark the session dirty."""
+        self._session.insert_mark(mark)
+        self._dirty = True
+
+    def remove_mark(self, index: int) -> SessionMark:
+        """Remove the mark at *index* and mark the session dirty."""
+        removed = self._session.remove_mark(index)
+        self._dirty = True
+        return removed
+
+    def update_mark(
+        self,
+        index: int,
+        *,
+        text: str | None = None,
+        kind: str | None = None,
+    ) -> SessionMark:
+        """Update a mark and mark the session dirty."""
+        updated = self._session.update_mark(index, text=text, kind=kind)
+        self._dirty = True
+        return updated
+
+    def move_mark_to_position(self, index: int, position: int) -> SessionMark:
+        """Move a mark to a new flow position and mark the session dirty."""
+        moved = self._session.move_mark_to_position(index, position)
+        self._dirty = True
+        return moved
+
     def update_recording(
         self,
         source_path: str,
@@ -344,7 +382,16 @@ class ExportSessionService:
         :class:`LayoutResolver` for resolution.
         """
         groups = group_by_show(self._session.recordings)
-        return LayoutResolver().resolve(self._session.layout, groups)
+        document = LayoutResolver().resolve(self._session.layout, groups)
+        document.marks = [
+            ResolvedMark(
+                kind=mark.kind,
+                text=mark.text,
+                before_recording=mark.before_recording,
+            )
+            for mark in self._session.marks
+        ]
+        return document
 
     # -- Screenshot access ---------------------------------------------------
 
@@ -410,6 +457,7 @@ class ExportSessionService:
             display_name=self._display_name,
             layout=self._session.layout,
             recordings=self._session.recordings,
+            marks=self._session.marks,
         )
         result = save_session(data, path, embed_paths=embed_paths)
         self._dirty = False
@@ -437,6 +485,11 @@ class ExportSessionService:
                 raise ExportSessionServiceError(
                     f"Could not load the recordings from the session file:\n{exc}"
                 ) from exc
+        count = new_session.recording_count
+        for mark in data.marks:
+            if mark.before_recording > count:
+                mark.before_recording = count
+            new_session.insert_mark(mark)
         self._session = new_session
         self._display_name = data.display_name
         self._dirty = False

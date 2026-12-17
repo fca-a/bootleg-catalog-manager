@@ -1318,3 +1318,39 @@ def test_session_store_module_is_pure() -> None:
         "bootleg_catalog.database",
     ):
         assert token not in source, token
+
+
+def test_marks_round_trip_without_version_bump(tmp_path: Path) -> None:
+    from bootleg_catalog.core.export_session import SessionMark
+
+    data = _session_data()
+    data.marks = [
+        SessionMark("divider", "Intermission", 0),
+        SessionMark("chapter", "Encore", 1),
+    ]
+    path = save_session(data, tmp_path / "marks.bootleg")
+    loaded = load_session(path)
+    assert [(m.kind, m.text, m.before_recording) for m in loaded.marks] == [
+        ("divider", "Intermission", 0),
+        ("chapter", "Encore", 1),
+    ]
+    with zipfile.ZipFile(path) as zf:
+        manifest = json.loads(zf.read(MANIFEST_NAME))
+    assert manifest["format_version"] == 4
+
+
+def test_manifest_omits_marks_when_empty(tmp_path: Path) -> None:
+    path = save_session(_session_data(), tmp_path / "empty.bootleg")
+    with zipfile.ZipFile(path) as zf:
+        manifest = json.loads(zf.read(MANIFEST_NAME))
+    assert "marks" not in manifest
+    assert load_session(path).marks == []
+
+
+def test_manifest_without_marks_loads_empty(tmp_path: Path) -> None:
+    path = save_session(_session_data(), tmp_path / "old.bootleg")
+    with zipfile.ZipFile(path) as zf:
+        manifest = json.loads(zf.read(MANIFEST_NAME))
+    manifest.pop("marks", None)
+    old_path = _write_manifest_zip(tmp_path / "no-marks.bootleg", manifest)
+    assert load_session(old_path).marks == []

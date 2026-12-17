@@ -806,3 +806,19 @@ class TestFullRoundtrip:
         assert rb0.elements[2].content == " | Duration: "
         assert rb0.elements[3].content == "Duration"
         assert rb0.elements[3].field_type == FieldType.TECHNICAL
+
+
+def test_divider_header_style_round_trips_and_is_omitted_when_none() -> None:
+    from bootleg_catalog.models.layout_model import ElementStyle, LayoutModel
+
+    layout = LayoutModel(name="L", show_header=[], video_body=[])
+    assert "divider_header_style" not in layout.to_dict()
+    layout.divider_header_style = ElementStyle(
+        font_size=18, bold=True, italic=True, color="#FF0000"
+    )
+    restored = LayoutModel.from_json(layout.to_json())
+    assert restored.divider_header_style is not None
+    assert restored.divider_header_style.font_size == 18
+    assert restored.divider_header_style.bold is True
+    assert restored.divider_header_style.italic is True
+    assert restored.divider_header_style.color == "#FF0000"

@@ -24,6 +24,14 @@ from bootleg_catalog.models.layout_model import LayoutModel
 
 
 @dataclass
+class ResolvedMark:
+    """A free-position divider/chapter mark in the recording flow."""
+    kind: str
+    text: str
+    before_recording: int
+
+
+@dataclass
 class ResolvedRecording:
     """A single recording with its body lines already resolved."""
     recording: ExportRecording
@@ -54,3 +62,4 @@ class ResolvedExportDocument:
     show_sections: list[ResolvedShowSection]
     separator: str | None
     errors: list[FieldResolutionError] = field(default_factory=list)
+    marks: list[ResolvedMark] = field(default_factory=list)

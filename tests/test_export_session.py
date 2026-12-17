@@ -241,3 +241,47 @@ class TestIndependence:
         source = open(mod.__file__, encoding="utf-8").read()
         assert "PySide6" not in source
         assert "QtWidgets" not in source
+
+
+# ---------------------------------------------------------------------------
+# Marks
+# ---------------------------------------------------------------------------
+
+class TestSessionMarks:
+    def test_marks_shift_on_recording_remove_and_add(self, session: ExportSession) -> None:
+        from bootleg_catalog.core.export_session import SessionMark
+
+        for i in range(3):
+            session.add_recording(_rec(f"/r{i}.mkv"))
+        session.insert_mark(SessionMark("divider", "Before 1", 1))
+        session.insert_mark(SessionMark("divider", "Before 2", 2))
+        session.insert_mark(SessionMark("divider", "End", 3))
+        session.remove_recording("/r0.mkv")
+        assert [m.before_recording for m in session.marks] == [0, 1, 2]
+        assert [m.text for m in session.marks] == ["Before 1", "Before 2", "End"]
+
+    def test_insert_remove_update_and_move_helpers(self, session: ExportSession) -> None:
+        from bootleg_catalog.core.export_session import SessionMark
+
+        session.add_recording(_rec("/a.mkv"))
+        session.add_recording(_rec("/b.mkv"))
+        session.insert_mark(SessionMark("divider", "One", 2))
+        session.insert_mark(SessionMark("divider", "Zero", 0))
+        assert [m.text for m in session.marks] == ["Zero", "One"]
+        session.move_mark_to_position(1, 1)
+        assert session.marks[0].text == "Zero"
+        assert session.marks[0].before_recording == 0
+        assert session.marks[1].before_recording == 1
+        session.update_mark(0, text="Edited")
+        assert session.marks[0].text == "Edited"
+        removed = session.remove_mark(0)
+        assert removed.text == "Edited"
+        assert len(session.marks) == 1
+
+    def test_chapter_kind_reserved_and_accepted(self, session: ExportSession) -> None:
+        from bootleg_catalog.core.export_session import SessionMark
+
+        session.insert_mark(SessionMark("chapter", "Chapter One", 0))
+        assert session.marks[0].kind == "chapter"
+        with pytest.raises(ValueError):
+            SessionMark("unknown", "x", 0)

@@ -9,12 +9,69 @@ LayoutModel → ExportSession → ShowGrouper → ResolvedExportDocument → Exp
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any
+
 from bootleg_catalog.models.export_recording import ExportRecording
 from bootleg_catalog.models.layout_model import LayoutModel
 
 
 class ExportSessionError(Exception):
     """Raised when an export session operation fails."""
+
+
+_MARK_KINDS = ("divider", "chapter")
+
+
+@dataclass
+class SessionMark:
+    """A free-position mark in the recording flow.
+
+    ``before_recording`` is a global index into the session's recording
+    list: ``0`` is before the first recording and ``len(recordings)`` is
+    after the last one.  A mark therefore sits before a show header when
+    it points at that show's first recording, and between recordings when
+    it points inside a show.
+
+    ``kind`` is ``"divider"`` today.  ``"chapter"`` is reserved for a
+    future feature and renders exactly like a divider when present, so
+    sessions written now will keep working without a format migration.
+    """
+    kind: str
+    text: str
+    before_recording: int
+
+    def __post_init__(self) -> None:
+        if self.kind not in _MARK_KINDS:
+            raise ValueError(
+                f"Unknown session mark kind {self.kind!r}.  "
+                f"Valid values: {list(_MARK_KINDS)}"
+            )
+        if not isinstance(self.text, str):
+            raise ValueError("Session mark text must be a string.")
+        if (
+            not isinstance(self.before_recording, int)
+            or isinstance(self.before_recording, bool)
+            or self.before_recording < 0
+        ):
+            raise ValueError(
+                "Session mark before_recording must be a non-negative integer."
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "text": self.text,
+            "before_recording": self.before_recording,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SessionMark:
+        return cls(
+            kind=data.get("kind", "divider"),
+            text=data.get("text", ""),
+            before_recording=data.get("before_recording", 0),
+        )
 
 
 class ExportSession:
@@ -32,6 +89,7 @@ class ExportSession:
     def __init__(self, layout: LayoutModel) -> None:
         self._layout = layout
         self._recordings: list[ExportRecording] = []
+        self._marks: list[SessionMark] = []
 
     # -- Properties ------------------------------------------------------
 
@@ -58,6 +116,71 @@ class ExportSession:
     def recording_count(self) -> int:
         """Number of recordings in the session."""
         return len(self._recordings)
+
+    @property
+    def marks(self) -> list[SessionMark]:
+        """A shallow copy of the marks in flow order."""
+        return list(self._marks)
+
+    @property
+    def mark_count(self) -> int:
+        """Number of marks in the session."""
+        return len(self._marks)
+
+    def insert_mark(self, mark: SessionMark) -> None:
+        """Insert *mark* at its ``before_recording`` position.
+
+        Marks sharing a position keep insertion order (the new mark is
+        appended after any existing marks at that position).
+        """
+        if mark.before_recording > len(self._recordings):
+            raise ExportSessionError(
+                f"Mark position {mark.before_recording} is past the end of "
+                f"the recording list ({len(self._recordings)})."
+            )
+        self._marks.append(mark)
+        self._sort_marks()
+
+    def remove_mark(self, index: int) -> SessionMark:
+        """Remove and return the mark at *index*."""
+        if not 0 <= index < len(self._marks):
+            raise ExportSessionError(f"No mark at index {index}.")
+        return self._marks.pop(index)
+
+    def update_mark(
+        self,
+        index: int,
+        *,
+        text: str | None = None,
+        kind: str | None = None,
+    ) -> SessionMark:
+        """Update a mark's text and/or kind in place."""
+        mark = self._mark_at(index)
+        if text is not None:
+            mark.text = text
+        if kind is not None:
+            if kind not in _MARK_KINDS:
+                raise ExportSessionError(f"Unknown mark kind {kind!r}.")
+            mark.kind = kind
+        return mark
+
+    def move_mark(self, index: int, new_index: int) -> SessionMark:
+        """Move the mark at *index* to *new_index* in the mark list."""
+        if not 0 <= index < len(self._marks):
+            raise ExportSessionError(f"No mark at index {index}.")
+        if not 0 <= new_index < len(self._marks):
+            raise ExportSessionError(f"No mark position {new_index}.")
+        mark = self._marks.pop(index)
+        self._marks.insert(new_index, mark)
+        return mark
+
+    def move_mark_to_position(self, index: int, position: int) -> SessionMark:
+        """Move a mark to a new ``before_recording`` flow position."""
+        mark = self._mark_at(index)
+        position = max(0, min(position, len(self._recordings)))
+        mark.before_recording = position
+        self._sort_marks()
+        return mark
 
     # -- Mutation --------------------------------------------------------
 
@@ -104,7 +227,13 @@ class ExportSession:
             raise ExportSessionError(
                 f"No recording with path '{source_path}' in the session."
             )
-        return self._recordings.pop(idx)
+        removed = self._recordings.pop(idx)
+        # A mark before the removed recording stays at that boundary (it
+        # now precedes the next recording); marks after it shift back.
+        for mark in self._marks:
+            if mark.before_recording > idx:
+                mark.before_recording -= 1
+        return removed
 
     def update_recording(
         self,
@@ -142,8 +271,9 @@ class ExportSession:
         self._recordings[idx] = recording
 
     def clear_recordings(self) -> None:
-        """Remove all recordings from the session."""
+        """Remove all recordings and marks from the session."""
         self._recordings.clear()
+        self._marks.clear()
 
     def get_recording(self, source_path: str) -> ExportRecording:
         """Return the recording with the given *source_path*.
@@ -161,6 +291,15 @@ class ExportSession:
         return self._recordings[idx]
 
     # -- Internal --------------------------------------------------------
+
+    def _mark_at(self, index: int) -> SessionMark:
+        if not 0 <= index < len(self._marks):
+            raise ExportSessionError(f"No mark at index {index}.")
+        return self._marks[index]
+
+    def _sort_marks(self) -> None:
+        """Stable-sort marks by flow position, preserving ties."""
+        self._marks.sort(key=lambda mark: mark.before_recording)
 
     def _find_index(self, source_path: str) -> int | None:
         """Return the index of the recording with *source_path*, or None."""

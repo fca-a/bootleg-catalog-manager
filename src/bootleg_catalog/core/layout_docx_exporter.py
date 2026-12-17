@@ -714,6 +714,54 @@ def _add_image_table(
         _set_row_cant_split(row)
 
 
+def _add_divider_mark(doc, mark, layout, page_config) -> None:
+    """Render a divider/chapter mark as a styled (non-heading) paragraph.
+
+    The paragraph carries Word shading for the full-width grey block and
+    the run uses the divider style (default 14 pt bold).  It is a plain
+    paragraph, never a Word heading, so it never enters the document
+    outline/TOC.
+    """
+    style = getattr(layout, "divider_header_style", None)
+    font_size = 14
+    bold = True
+    italic = False
+    color: str | None = None
+    if style is not None:
+        if getattr(style, "font_size", None):
+            font_size = style.font_size
+        bold = bool(getattr(style, "bold", False))
+        italic = bool(getattr(style, "italic", False))
+        raw_color = getattr(style, "color", None)
+        if isinstance(raw_color, str) and re.match(r"^#[0-9A-Fa-f]{6}$", raw_color):
+            color = raw_color
+
+    paragraph = doc.add_paragraph()
+    _zero_paragraph_spacing(paragraph)
+    paragraph.paragraph_format.space_before = Pt(6)
+    paragraph.paragraph_format.space_after = Pt(6)
+    paragraph.paragraph_format.keep_with_next = False
+
+    fill = getattr(page_config, "show_header_background_color", None) or "#CCCCCC"
+    pPr = paragraph._p.get_or_add_pPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), fill.lstrip("#"))
+    try:
+        pPr.insert_element_before(shd, "w:snapToGrid", "w:spacing", "w:ind")
+    except (AttributeError, ValueError):
+        pPr.append(shd)
+
+    run = paragraph.add_run(mark.text)
+    run.bold = bold
+    run.italic = italic
+    run.font.size = Pt(font_size)
+    if color:
+        run.font.color.rgb = RGBColor.from_string(color.lstrip("#"))
+    return paragraph
+
+
 def _add_recording_spacer(doc) -> None:
     """Add an 18 pt spacer paragraph between two recording blocks."""
     paragraph = doc.add_paragraph()
@@ -1064,6 +1112,16 @@ def export_layout_docx(
                 )
 
     # --- Show sections (continuous, no forced page breaks) ---
+    marks_by_pos: dict[int, list] = {}
+    for mark in document.marks:
+        marks_by_pos.setdefault(mark.before_recording, []).append(mark)
+
+    def emit_marks(position: int) -> None:
+        for mark in marks_by_pos.pop(position, []):
+            _add_divider_mark(doc, mark, layout, page_config)
+
+    next_recording_index = 0
+
     for index, section in enumerate(document.show_sections):
         if index > 0 and document.separator:
             # Thin grey rule between shows (the separator string itself is
@@ -1087,11 +1145,16 @@ def export_layout_docx(
             except (AttributeError, ValueError):
                 pPr.append(pBdr)
 
+        # Marks at this show's first recording render before its header.
+        emit_marks(next_recording_index)
+
         if not section.recordings:
             _add_header_only_table(doc, section, page_config)
             continue
 
         for rec_index, resolved_rec in enumerate(section.recordings):
+            # Marks inside a show render between recordings.
+            emit_marks(next_recording_index)
             _add_recording(
                 doc,
                 section,
@@ -1101,10 +1164,16 @@ def export_layout_docx(
                 screenshot_map=screenshot_map,
                 usable_width_in=usable_width_in,
             )
+            next_recording_index += 1
             # Gap between recordings (never after the last one: the
             # show separator paragraph follows).
             if rec_index < len(section.recordings) - 1:
                 _add_recording_spacer(doc)
+
+    # Marks after the last recording, plus any position past the end.
+    emit_marks(next_recording_index)
+    for position in sorted(marks_by_pos):
+        emit_marks(position)
 
     # --- Save via temp file (atomic) ---
     try:

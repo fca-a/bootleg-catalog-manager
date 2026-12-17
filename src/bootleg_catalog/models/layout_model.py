@@ -560,6 +560,10 @@ class LayoutModel:
     screenshot_config: ScreenshotConfig = field(default_factory=ScreenshotConfig)
     header: HeaderConfig | None = None
     footer: FooterConfig | None = None
+    # Style for free-position divider marks; ``None`` means the default
+    # 14 pt bold divider.  Serialised only when set so older layouts
+    # load unchanged.
+    divider_header_style: ElementStyle | None = None
 
     # -- Serialisation ---------------------------------------------------
 
@@ -577,6 +581,8 @@ class LayoutModel:
             d["header"] = self.header.to_dict()
         if self.footer is not None:
             d["footer"] = self.footer.to_dict()
+        if self.divider_header_style is not None:
+            d["divider_header_style"] = self.divider_header_style.to_dict()
         return d
 
     def to_json(self, indent: int = 2) -> str:
@@ -589,6 +595,7 @@ class LayoutModel:
         name = data["name"]
         raw_header = data.get("header")
         raw_footer = data.get("footer")
+        raw_divider_style = data.get("divider_header_style")
         if "video_body" in data:
             video_raw = data.get("video_body", [])
             audio_raw = data.get("audio_body", [])
@@ -608,6 +615,11 @@ class LayoutModel:
             screenshot_config=ScreenshotConfig.from_dict(data.get("screenshot_config", {})),
             header=HeaderConfig.from_dict(raw_header) if raw_header is not None else None,
             footer=FooterConfig.from_dict(raw_footer) if raw_footer is not None else None,
+            divider_header_style=(
+                ElementStyle.from_dict(raw_divider_style)
+                if isinstance(raw_divider_style, dict)
+                else None
+            ),
         )
 
     @classmethod

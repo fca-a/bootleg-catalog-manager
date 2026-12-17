@@ -912,10 +912,23 @@ class PreviewWidget(QWidget):
         assert doc is not None
         sep = doc.separator
 
+        marks_by_pos: dict[int, list] = {}
+        for mark in doc.marks:
+            marks_by_pos.setdefault(mark.before_recording, []).append(mark)
+
+        def emit_marks(position: int) -> None:
+            for mark in marks_by_pos.pop(position, []):
+                self._flow_divider(mark, scale)
+
+        next_recording_index = 0
+
         for section_idx, section in enumerate(doc.show_sections):
             # Separator between sections
             if section_idx > 0 and sep:
                 self._flow_text(sep * 80, _make_qfont(None, scale=scale), color="#999999")
+
+            # Marks before this show's first recording render before the header.
+            emit_marks(next_recording_index)
 
             # Show header lines; the last one reads as the section title.
             for line_idx, line in enumerate(section.header_lines):
@@ -928,7 +941,14 @@ class PreviewWidget(QWidget):
             for rec_idx, resolved_rec in enumerate(section.recordings):
                 if rec_idx > 0:
                     self._flow_spacer(_RECORDING_GAP_PX)
+                # Marks inside a show render between recordings.
+                emit_marks(next_recording_index)
                 self._flow_recording(resolved_rec, scale)
+                next_recording_index += 1
+
+        emit_marks(next_recording_index)
+        for position in sorted(marks_by_pos):
+            emit_marks(position)
 
     # -- Phase B: frames, lazy page rendering ---------------------------------
 
@@ -1019,6 +1039,9 @@ class PreviewWidget(QWidget):
             elif kind == "text":
                 _, text, font, color = op
                 self._render_text(page, text, font, color)
+            elif kind == "divider":
+                _, text, font, bg_hex, color = op
+                self._render_divider(page, text, font, bg_hex, color)
             elif kind == "spacer":
                 self._render_spacer(page, op[1])
             elif kind == "screenshot_row":
@@ -1425,6 +1448,50 @@ class PreviewWidget(QWidget):
         label.setFont(font)
         label.setStyleSheet(
             f"color: {color or '#000000'}; background-color: transparent;"
+        )
+        page.layout().addWidget(label)  # type: ignore[union-attr]
+
+    def _flow_divider(self, mark, scale: float) -> None:
+        """Measure a divider/chapter mark as a full-width shaded label."""
+        doc = self._document
+        layout = doc.layout if doc is not None else None
+        style = getattr(layout, "divider_header_style", None)
+        size = 14
+        bold = True
+        italic = False
+        color: str | None = None
+        if style is not None:
+            if getattr(style, "font_size", None):
+                size = style.font_size
+            bold = bool(getattr(style, "bold", False))
+            italic = bool(getattr(style, "italic", False))
+            color = _valid_hex(getattr(style, "color", None))
+        font = _make_qfont(None, fallback_size=size, scale=scale)
+        font.setBold(bold)
+        font.setItalic(italic)
+        bg_hex = self._show_header_background or "#CCCCCC"
+        height = _estimate_height_px(mark.text, font, self._content_w) + 24
+        self._ensure_room(height)
+        self._current_layout.ops.append(
+            ("divider", mark.text, font, bg_hex, color)
+        )
+        self._cursor += height + _ROW_GAP_PX
+
+    def _render_divider(
+        self,
+        page: QFrame,
+        text: str,
+        font: QFont,
+        bg_hex: str,
+        color: str | None,
+    ) -> None:
+        """Replay a divider mark onto *page* as a shaded text line."""
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setFont(font)
+        label.setStyleSheet(
+            f"color: {color or '#000000'}; background-color: {bg_hex};"
+            " padding: 8px 12px;"
         )
         page.layout().addWidget(label)  # type: ignore[union-attr]
 

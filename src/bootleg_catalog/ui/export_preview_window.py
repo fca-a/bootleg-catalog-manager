@@ -93,6 +93,7 @@ from bootleg_catalog.ui.dir_memory import (
 from bootleg_catalog.ui.theme import apply_theme, current_theme
 from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
 from bootleg_catalog.ui.widgets.flow_layout import FlowLayout
+from bootleg_catalog.core.export_session import SessionMark
 from bootleg_catalog.ui.widgets.recording_table_model import RecordingTableModel
 from bootleg_catalog.ui.workers.probe_worker import ProbeWorker
 from bootleg_catalog.ui.workers.rip_scan_worker import BatchProbeWorker, RipScanWorker
@@ -303,6 +304,22 @@ class ExportPreviewWindow(QMainWindow):
         self._remove_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._remove_btn.setEnabled(False)
         toolbar.addWidget(self._remove_btn)
+
+        self._add_divider_btn = QPushButton(self.tr("Add Divider\u2026"))
+        self._add_divider_btn.clicked.connect(self._on_add_divider)
+        toolbar.addWidget(self._add_divider_btn)
+
+        toolbar.addWidget(_make_toolbar_gap(toolbar_container))
+
+        self._move_up_btn = QPushButton(self.tr("Move Up"))
+        self._move_up_btn.clicked.connect(lambda: self._move_selected_mark(-1))
+        self._move_up_btn.setEnabled(False)
+        toolbar.addWidget(self._move_up_btn)
+
+        self._move_down_btn = QPushButton(self.tr("Move Down"))
+        self._move_down_btn.clicked.connect(lambda: self._move_selected_mark(1))
+        self._move_down_btn.setEnabled(False)
+        toolbar.addWidget(self._move_down_btn)
 
         toolbar.addWidget(_make_toolbar_gap(toolbar_container))
 
@@ -738,7 +755,8 @@ class ExportPreviewWindow(QMainWindow):
     def _refresh_table(self) -> None:
         """Reload the table model from the session state."""
         recordings = list(self._service.session.recordings)
-        self._table_model.set_recordings(recordings)
+        marks = list(self._service.session.marks)
+        self._table_model.set_content(recordings, marks)
         self._table.resizeColumnsToContents()
         self._sync_action_buttons()
 
@@ -756,10 +774,30 @@ class ExportPreviewWindow(QMainWindow):
         self._sync_action_buttons()
 
     def _sync_action_buttons(self) -> None:
-        count = len(self._selected_recordings())
-        self._edit_btn.setEnabled(count == 1)
-        self._remove_btn.setEnabled(count >= 1)
-        self._screenshots_btn.setEnabled(count == 1)
+        selection = self._table.selectionModel()
+        rows = (
+            sorted(index.row() for index in selection.selectedRows())
+            if selection is not None
+            else []
+        )
+        rec_count = len(self._selected_recordings())
+        mark_rows = [
+            row for row in rows
+            if self._table_model.mark_index_at(row) is not None
+        ]
+        single_mark = (
+            self._table_model.mark_index_at(rows[0])
+            if len(rows) == 1
+            else None
+        )
+        self._edit_btn.setEnabled(
+            (rec_count == 1 and not mark_rows) or single_mark is not None
+        )
+        self._remove_btn.setEnabled(rec_count >= 1 or bool(mark_rows))
+        # Screenshots apply only to a recording, never to a divider mark.
+        self._screenshots_btn.setEnabled(rec_count == 1 and not mark_rows)
+        self._move_up_btn.setEnabled(single_mark is not None)
+        self._move_down_btn.setEnabled(single_mark is not None)
 
     def _selected_recording(self) -> ExportRecording | None:
         selection = self._table.selectionModel()
@@ -783,7 +821,83 @@ class ExportPreviewWindow(QMainWindow):
                 recordings.append(rec)
         return recordings
 
+    def _selected_mark_index(self) -> int | None:
+        """Return the mark index when exactly one mark row is selected."""
+        selection = self._table.selectionModel()
+        if selection is None:
+            return None
+        rows = sorted(index.row() for index in selection.selectedRows())
+        if len(rows) != 1:
+            return None
+        return self._table_model.mark_index_at(rows[0])
+
+    def _on_add_divider(self) -> None:
+        """Add a free-position divider mark at the selected boundary."""
+        session = self._service.session
+        recordings = session.recordings
+        position = len(recordings)
+        selection = self._table.selectionModel()
+        rows = (
+            sorted(index.row() for index in selection.selectedRows())
+            if selection is not None
+            else []
+        )
+        if rows:
+            row = rows[0]
+            mark_index = self._table_model.mark_index_at(row)
+            if mark_index is not None:
+                position = session.marks[mark_index].before_recording
+            else:
+                rec = self._table_model.recording_at(row)
+                if rec is not None:
+                    for idx, candidate in enumerate(recordings):
+                        if candidate.source_path == rec.source_path:
+                            position = idx
+                            break
+        text, ok = QInputDialog.getText(
+            self,
+            self.tr("Add Divider"),
+            self.tr("Divider text:"),
+        )
+        if not ok:
+            return
+        self._service.add_mark(
+            SessionMark(kind="divider", text=text, before_recording=position)
+        )
+        self._refresh()
+
+    def _edit_mark(self, mark_index: int) -> None:
+        marks = self._service.session.marks
+        if not 0 <= mark_index < len(marks):
+            return
+        text, ok = QInputDialog.getText(
+            self,
+            self.tr("Edit Divider"),
+            self.tr("Divider text:"),
+            text=marks[mark_index].text,
+        )
+        if not ok:
+            return
+        self._service.update_mark(mark_index, text=text)
+        self._refresh()
+
+    def _move_selected_mark(self, delta: int) -> None:
+        mark_index = self._selected_mark_index()
+        if mark_index is None:
+            return
+        session = self._service.session
+        mark = session.marks[mark_index]
+        target = mark.before_recording + delta
+        if target < 0 or target > session.recording_count:
+            return
+        self._service.move_mark_to_position(mark_index, target)
+        self._refresh()
+
     def _on_edit_selected(self) -> None:
+        mark_index = self._selected_mark_index()
+        if mark_index is not None:
+            self._edit_mark(mark_index)
+            return
         rec = self._selected_recording()
         if rec is not None:
             self._on_edit_recording(rec.source_path)
@@ -797,14 +911,34 @@ class ExportPreviewWindow(QMainWindow):
         if not self._table.hasFocus():
             return
         recordings = self._selected_recordings()
-        if not recordings:
+        selection = self._table.selectionModel()
+        selected_rows = (
+            sorted(index.row() for index in selection.selectedRows())
+            if selection is not None
+            else []
+        )
+        mark_indices = [
+            mark_index
+            for row in selected_rows
+            if (mark_index := self._table_model.mark_index_at(row)) is not None
+        ]
+        if not recordings and not mark_indices:
             return
-        if len(recordings) == 1:
-            text = self.tr("Remove this recording?")
-        else:
-            text = self.tr("Remove %1 recordings?").replace(
-                "%1", str(len(recordings)),
+        total = len(recordings) + len(mark_indices)
+        if total == 1:
+            text = (
+                self.tr("Remove this divider?")
+                if mark_indices
+                else self.tr("Remove this recording?")
             )
+        elif mark_indices and not recordings:
+            text = self.tr("Remove %1 dividers?").replace("%1", str(total))
+        elif not mark_indices:
+            text = self.tr("Remove %1 recordings?").replace(
+                "%1", str(total),
+            )
+        else:
+            text = self.tr("Remove %1 items?").replace("%1", str(total))
         reply = QMessageBox.question(
             self,
             self.tr("Remove Recording"),
@@ -817,6 +951,11 @@ class ExportPreviewWindow(QMainWindow):
         for rec in recordings:
             try:
                 self._service.remove_recording(rec.source_path)
+            except Exception:
+                pass
+        for mark_index in sorted(mark_indices, reverse=True):
+            try:
+                self._service.remove_mark(mark_index)
             except Exception:
                 pass
         self._refresh()
@@ -844,6 +983,10 @@ class ExportPreviewWindow(QMainWindow):
         self._refresh()
 
     def _on_row_double_clicked(self, index: QModelIndex) -> None:
+        mark_index = self._table_model.mark_index_at(index.row())
+        if mark_index is not None:
+            self._edit_mark(mark_index)
+            return
         rec = self._table_model.recording_at(index.row())
         if rec is not None:
             self._on_edit_recording(rec.source_path)

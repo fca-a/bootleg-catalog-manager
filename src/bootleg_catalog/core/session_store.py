@@ -82,11 +82,12 @@ import shutil
 import tempfile
 import zipfile
 import zlib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from bootleg_catalog.core.export_session import SessionMark
 from bootleg_catalog.models.export_recording import ExportRecording
 from bootleg_catalog.models.layout_model import LayoutModel
 from bootleg_catalog.utils.logging import get_logger
@@ -126,6 +127,7 @@ class SessionData:
     recordings: list[ExportRecording]
     format_version: int = FORMAT_VERSION
     created_at: str = ""
+    marks: list[SessionMark] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +260,10 @@ def _build_manifest(
         "recordings": recordings_out,
         "screenshots": screenshots_out,
     }
+    # Marks are additive: omit the key entirely when there are none so a
+    # session without dividers keeps the exact v4 manifest it had before.
+    if data.marks:
+        manifest["marks"] = [mark.to_dict() for mark in data.marks]
     return manifest, embedded
 
 
@@ -402,12 +408,26 @@ def _session_from_manifest(
 
     _resolve_screenshots(manifest, recordings, zf, file_path)
 
+    raw_marks = manifest.get("marks", [])
+    if not isinstance(raw_marks, list):
+        raise SessionStoreError(
+            f"The session file has an invalid marks list:\n{file_path}"
+        )
+    marks: list[SessionMark] = []
+    for item in raw_marks:
+        if not isinstance(item, dict):
+            raise SessionStoreError(
+                f"The session file has an invalid mark entry: {item!r}"
+            )
+        marks.append(SessionMark.from_dict(item))
+
     return SessionData(
         display_name=display_name,
         layout=layout,
         recordings=recordings,
         format_version=version,
         created_at=created_at,
+        marks=marks,
     )
 
 

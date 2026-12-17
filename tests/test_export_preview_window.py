@@ -5506,3 +5506,51 @@ class TestMultiPartRipFlow:
         assert win._pending_multipart_rip_results == [rb, ra]
         assert win._pending_multipart_rip_format == "VIDEO_TS"
         assert win._pending_multipart_rip_duration == 5400.0
+
+
+class TestDividerMarksUI:
+    def test_add_divider_interleaves_rows_and_disables_screenshots(
+        self, qt_app,
+    ) -> None:
+        service = _make_service()
+        service.session.add_recording(_make_recording(source_path="C:/media/a.mkv"))
+        win = ExportPreviewWindow(service)
+        win._table.selectRow(0)
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.QInputDialog.getText",
+            return_value=("Interval", True),
+        ):
+            win._add_divider_btn.click()
+        assert service.session.mark_count == 1
+        assert win._table_model.rowCount() == 2
+        assert win._table_model.mark_at(0) is not None
+        assert win._table_model.recording_at(1) is not None
+        win._table.selectRow(0)
+        assert win._edit_btn.isEnabled()
+        assert win._remove_btn.isEnabled()
+        assert not win._screenshots_btn.isEnabled()
+        assert win._move_up_btn.isEnabled()
+        assert win._move_down_btn.isEnabled()
+
+    def test_move_divider_then_remove_via_selection(self, qt_app) -> None:
+        service = _make_service()
+        service.session.add_recording(_make_recording(source_path="C:/media/a.mkv"))
+        win = ExportPreviewWindow(service)
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.QInputDialog.getText",
+            return_value=("Interval", True),
+        ):
+            win._add_divider_btn.click()
+        win._table.selectRow(0)
+        win._move_down_btn.click()
+        assert service.session.marks[0].before_recording == 1
+        assert win._table_model.recording_at(0) is not None
+        assert win._table_model.mark_at(1) is not None
+        win._table.selectRow(1)
+        with patch.object(win._table, "hasFocus", return_value=True), patch(
+            "bootleg_catalog.ui.export_preview_window.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
+            win._remove_btn.click()
+        assert service.session.mark_count == 0
+        assert win._table_model.rowCount() == 1

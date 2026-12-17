@@ -668,6 +668,42 @@ def _screenshot_rows_html(
     return "".join(rows_html)
 
 
+def _divider_block_html(
+    mark,
+    layout,
+    header_font: str,
+    header_bg: str | None,
+) -> str:
+    """Render a divider/chapter mark as a full-width shaded block."""
+    style = getattr(layout, "divider_header_style", None)
+    font_size = 14
+    bold = True
+    italic = False
+    color = "#000000"
+    if style is not None:
+        if getattr(style, "font_size", None):
+            font_size = style.font_size
+        bold = bool(getattr(style, "bold", False))
+        italic = bool(getattr(style, "italic", False))
+        color = _valid_hex(getattr(style, "color", None)) or "#000000"
+    fill = header_bg or "#CCCCCC"
+    css = (
+        f"margin:0; padding:0; page-break-after:avoid; "
+        f"font-family:&quot;{_esc(header_font)}&quot;; "
+        f"font-size:{font_size}pt; color:{color}; "
+        f"font-weight:{'bold' if bold else 'normal'}; "
+        f"font-style:{'italic' if italic else 'normal'};"
+    )
+    return (
+        f'<table width="100%" border="0" cellspacing="0" cellpadding="0" '
+        f'style="background-color:{fill}; page-break-inside:avoid; '
+        f'margin:10px 0;">'
+        f'<tr><td style="padding:4px 8px;">'
+        f'<div style="{css}">{_esc(mark.text)}</div>'
+        f"</td></tr></table>"
+    )
+
+
 def build_document_html(
     document: ResolvedExportDocument,
     *,
@@ -708,6 +744,18 @@ def build_document_html(
 
     body: list[str] = []
 
+    marks_by_pos: dict[int, list] = {}
+    for mark in document.marks:
+        marks_by_pos.setdefault(mark.before_recording, []).append(mark)
+
+    def emit_marks(position: int) -> None:
+        for mark in marks_by_pos.pop(position, []):
+            body.append(
+                _divider_block_html(mark, document.layout, header_font, header_bg)
+            )
+
+    next_recording_index = 0
+
     for section_idx, section in enumerate(document.show_sections):
         # Separator between sections.  ``document.separator`` acts as an
         # on/off flag only — the character content never reaches the
@@ -720,6 +768,10 @@ def build_document_html(
                 '<hr style="border: 0; border-top: 1px solid #999999; '
                 'margin: 10px 0; page-break-inside: avoid;">'
             )
+
+        # Marks pointing at this show's first recording render before the
+        # show header (never splitting a show's grouping).
+        emit_marks(next_recording_index)
 
         # Show header lines: the last one is the section title and is
         # forced bold at 13 pt (the preview builds its header fonts at
@@ -753,6 +805,9 @@ def build_document_html(
             body.append(div_html)
 
         for resolved_rec in section.recordings:
+            # Marks inside a show render between recordings.
+            emit_marks(next_recording_index)
+            next_recording_index += 1
             screenshot_paths = (screenshot_paths_by_recording or {}).get(
                 resolved_rec.recording.source_path
             ) or resolved_rec.recording.screenshot_paths
@@ -811,6 +866,11 @@ def build_document_html(
                 )
                 body.extend(rec_body)
                 body.append("</td></tr></table>")
+
+    # Marks after the last recording, plus any position past the end.
+    emit_marks(next_recording_index)
+    for position in sorted(marks_by_pos):
+        emit_marks(position)
 
     return (
         "<html><head><style>"

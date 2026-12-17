@@ -1015,7 +1015,7 @@ _HEADER_MARKER = '<div style="margin:0; padding:0; '
 # zero-height paragraph keeps the break on a sibling, and Qt moves the
 # whole wrapper as a unit.
 _BREAK_PLACEHOLDER = (
-    '<p style="margin:0; padding:0; font-size:1pt; line-height:0;">'
+    '<p style="margin:0; padding:0; font-size:0.1pt; line-height:0;">'
     f"{_PAGE_BREAK_MARKER}</p>"
 )
 # Page height used for the extra, deliberately unpaginated layout that
@@ -1400,6 +1400,119 @@ def _prune_stale_breaks(
     )
 
 
+def _forced_break_items(
+    html: str,
+    wrapper_breaks: set[int],
+    header_breaks: set[int],
+) -> list[tuple[str, int, int]]:
+    """Applied break markers as ``(kind, index, insert_at)`` in doc order."""
+    items = _marker_items(html)
+    applied: list[bool] = []
+    forced: list[tuple[str, int, int]] = []
+    seen: set[int] = set()
+    for i, (kind, pos, index) in enumerate(items):
+        in_set = index in (
+            wrapper_breaks if kind == "wrapper" else header_breaks
+        )
+        if i == 0:
+            ok = in_set
+        else:
+            prev_kind = items[i - 1][0]
+            adjacent_pair = prev_kind == "wrapper" and kind == "wrapper"
+            ok = in_set and not (applied[-1] and not adjacent_pair)
+        applied.append(ok)
+        if ok:
+            at = _break_insert_position(html, pos, kind)
+            if at not in seen:
+                seen.add(at)
+                forced.append((kind, index, at))
+    forced.sort(key=lambda item: item[2])
+    return forced
+
+
+def _blank_break_items(
+    html: str,
+    wrapper_breaks: set[int],
+    header_breaks: set[int],
+    page_config: PageConfig,
+    page_height: float | None,
+) -> set[tuple[str, int]]:
+    """Break items whose placeholder is alone on its page."""
+    forced = _forced_break_items(html, wrapper_breaks, header_breaks)
+    if not forced:
+        return set()
+    result = _apply_pagination(html, wrapper_breaks, header_breaks)
+    doc = _make_text_document(result, page_config, page_height)
+    page_h = (
+        float(page_height)
+        if page_height is not None
+        else float(usable_height_px(page_config))
+    )
+    from PySide6.QtGui import QTextFormat
+
+    flag = QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore.value
+    layout = doc.documentLayout()
+    breaks_by_page: dict[int, list[int]] = {}
+    text_by_page: dict[int, int] = {}
+    block = doc.begin()
+    ordinal = 0
+    while block.isValid():
+        top = float(layout.blockBoundingRect(block).top())
+        page = int(top // page_h)
+        fmt = block.blockFormat()
+        if fmt.pageBreakPolicy().value & flag:
+            breaks_by_page.setdefault(page, []).append(ordinal)
+            ordinal += 1
+        elif block.text().strip():
+            text_by_page[page] = text_by_page.get(page, 0) + 1
+        block = block.next()
+
+    blank: set[tuple[str, int]] = set()
+    for page, ordinals in breaks_by_page.items():
+        if text_by_page.get(page, 0):
+            continue
+        for ord_ in ordinals:
+            if ord_ < len(forced):
+                kind, index, _at = forced[ord_]
+                blank.add((kind, index))
+    return blank
+
+
+def _prune_blank_break_pages(
+    html: str,
+    page_config: PageConfig,
+    page_height: float | None,
+    wrapper_breaks: set[int],
+    header_breaks: set[int],
+    blank_pruned: set[tuple[str, int]],
+) -> bool:
+    """Remove breaks whose placeholder is the only body block on a page.
+
+    Removing a break lets the wrapper it held back start where the
+    placeholder was; the break is recorded in *blank_pruned* so the
+    greedy pass never re-adds it.  Returns True when anything changed.
+    """
+    removed = False
+    while True:
+        blank = _blank_break_items(
+            html,
+            wrapper_breaks,
+            header_breaks,
+            page_config,
+            page_height,
+        )
+        blank -= blank_pruned
+        if not blank:
+            return removed
+        for kind, index in blank:
+            blank_pruned.add((kind, index))
+            if kind == "wrapper":
+                wrapper_breaks.discard(index)
+            else:
+                header_breaks.discard(index)
+        removed = True
+
+
 def _avoid_straddle_breaks(
     html: str, page_config: PageConfig, page_height: float | None = None,
 ) -> str:
@@ -1442,6 +1555,7 @@ def _avoid_straddle_breaks(
     )
     wrapper_breaks: set[int] = set()
     header_breaks: set[int] = set()
+    blank_pruned: set[tuple[str, int]] = set()
     # A header inventory that fails to measure (a whitespace-only
     # header line Qt drops from the layout) disables ONLY the header
     # fixes — wrapper breaks keep their strict drift check.
@@ -1461,14 +1575,18 @@ def _avoid_straddle_breaks(
             index
             for index, (top, bottom) in enumerate(measure.wrappers)
             if index not in wrapper_breaks
+            and ("wrapper", index) not in blank_pruned
             and measure.wrapper_heights[index] < page_h - _AVOID_MIN_SLACK_PX
             and (top % page_h) + (bottom - top) > page_h
         }
         new_headers: set[int] = set()
         if headers_usable:
-            new_headers = (
-                _orphaned_header_groups(measure, page_h) - header_breaks
-            )
+            new_headers = {
+                index
+                for index in _orphaned_header_groups(measure, page_h)
+                if index not in header_breaks
+                and ("header", index) not in blank_pruned
+            }
         if not new_wrappers and not new_headers:
             # Nothing new to force — but a break forced in an EARLIER
             # pass can be redundant under the FINAL break set (a later
@@ -1493,6 +1611,15 @@ def _avoid_straddle_breaks(
                 pruned_wrappers == wrapper_breaks
                 and pruned_headers == header_breaks
             ):
+                if _prune_blank_break_pages(
+                    html,
+                    page_config,
+                    page_height,
+                    wrapper_breaks,
+                    header_breaks,
+                    blank_pruned,
+                ):
+                    continue
                 return result
             wrapper_breaks = pruned_wrappers
             header_breaks = pruned_headers
@@ -1535,15 +1662,28 @@ def _avoid_straddle_breaks(
             index
             for index, (top, bottom) in enumerate(measure.wrappers)
             if index not in wrapper_breaks
+            and ("wrapper", index) not in blank_pruned
             and measure.wrapper_heights[index] < page_h - _AVOID_MIN_SLACK_PX
             and (top % page_h) + (bottom - top) > page_h
         }
         new_headers: set[int] = set()
         if headers_usable:
-            new_headers = (
-                _orphaned_header_groups(measure, page_h) - header_breaks
-            )
+            new_headers = {
+                index
+                for index in _orphaned_header_groups(measure, page_h)
+                if index not in header_breaks
+                and ("header", index) not in blank_pruned
+            }
         if not new_wrappers and not new_headers:
+            if _prune_blank_break_pages(
+                html,
+                page_config,
+                page_height,
+                wrapper_breaks,
+                header_breaks,
+                blank_pruned,
+            ):
+                continue
             return result
         if new_wrappers:
             wrapper_breaks.add(
@@ -1551,6 +1691,14 @@ def _avoid_straddle_breaks(
             )
         elif new_headers:
             header_breaks.add(min(new_headers))
+    _prune_blank_break_pages(
+        html,
+        page_config,
+        page_height,
+        wrapper_breaks,
+        header_breaks,
+        blank_pruned,
+    )
     return _apply_pagination(html, wrapper_breaks, header_breaks)
 
 

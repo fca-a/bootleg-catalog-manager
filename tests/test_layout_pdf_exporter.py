@@ -2123,7 +2123,7 @@ class TestQtPagination:
         assert apply_mock.call_args_list[-1].args[1] == set(
             range(mod._AVOID_MAX_PASSES),
         )
-        assert apply_mock.call_count == 2 * mod._AVOID_MAX_PASSES + 1
+        assert apply_mock.call_count >= 2 * mod._AVOID_MAX_PASSES + 1
 
     def test_avoid_straddle_breaks_adds_one_earliest_break_per_pass(
         self,
@@ -2215,6 +2215,53 @@ class TestQtPagination:
             )
 
         assert fixed == fake_apply(html, {0}, set())
+
+    def test_blank_break_page_is_pruned_and_not_readded(self) -> None:
+        """A break whose placeholder is alone on a page is retired."""
+        from types import SimpleNamespace
+        from bootleg_catalog.core import layout_pdf_exporter as mod
+
+        html = mod._AVOID_MARKER * 2
+
+        def fake_apply(source, wrapper_breaks, header_breaks):
+            return (
+                source
+                + "|W=" + ",".join(str(i) for i in sorted(wrapper_breaks))
+                + "|H=" + ",".join(str(i) for i in sorted(header_breaks))
+            )
+
+        def fake_measure(result, page_config, page_height):
+            return SimpleNamespace(
+                wrappers=[(95.0, 105.0), (0.0, 10.0)],
+                wrapper_heights=[10.0, 10.0],
+                header_lines=[],
+                header_groups=[],
+            )
+
+        blank_calls = 0
+
+        def fake_blank(*args, **kwargs):
+            nonlocal blank_calls
+            blank_calls += 1
+            return {("wrapper", 0)} if blank_calls == 1 else set()
+
+        with patch.object(mod, "_AVOID_MAX_PASSES", 2), patch.object(
+            mod, "_apply_pagination", side_effect=fake_apply,
+        ), patch.object(
+            mod, "_measure_layout", side_effect=fake_measure,
+        ), patch.object(
+            mod,
+            "_prune_stale_breaks",
+            side_effect=lambda *a, **k: (a[3], a[4]),
+        ), patch.object(
+            mod, "_blank_break_items", side_effect=fake_blank,
+        ):
+            fixed = mod._avoid_straddle_breaks(
+                html, PageConfig(), page_height=100.0,
+            )
+
+        final_w = fixed.split("|W=", 1)[1].split("|H=", 1)[0]
+        assert final_w == "", "the blank-page break must not be re-added"
 
     def test_recording_straddling_page_break_moves_whole(
         self, tmp_path: Path,
@@ -2359,6 +2406,33 @@ class TestQtPagination:
             "the placeholder must end exactly where the target table starts"
         )
         assert fixed.find(_PAGE_BREAK_MARKER) < second_table
+
+    def test_break_placeholder_is_sub_pixel_tall(self) -> None:
+        """The break sentinel must not push a page-filling wrapper over."""
+        from bootleg_catalog.core.layout_pdf_exporter import (
+            _BREAK_PLACEHOLDER,
+            _PAGE_BREAK_MARKER,
+        )
+
+        doc = QTextDocument()
+        doc.setHtml(
+            "<html><body>"
+            f"{_BREAK_PLACEHOLDER}<p>after</p>"
+            "</body></html>"
+        )
+        doc.setTextWidth(400)
+
+        block = doc.begin()
+        while block.isValid() and _PAGE_BREAK_MARKER not in block.text():
+            block = block.next()
+        assert block.isValid(), "placeholder block not found"
+
+        height = doc.documentLayout().blockBoundingRect(block).height()
+        assert height < 0.5, (
+            f"break placeholder is {height:.3f} px tall; it must stay "
+            "below 0.5 px so it cannot push a near-page-height wrapper "
+            "onto the next page"
+        )
 
     def test_block_background_padding_keeps_recording_whole(
         self, tmp_path: Path,

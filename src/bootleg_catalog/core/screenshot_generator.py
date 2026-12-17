@@ -174,6 +174,7 @@ def generate_screenshots(
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
                 timeout=_FFMPEG_TIMEOUT_SECONDS,
             )
         except FileNotFoundError:

@@ -328,6 +328,42 @@ class TestProbeSuccess:
 
         assert r.media_created_at == "2023-08-20T14:00:00.000000Z"
 
+    @patch("bootleg_catalog.utils.ffmpeg.subprocess.run")
+    @patch("bootleg_catalog.utils.ffmpeg.resolve_ffprobe", return_value="/usr/bin/ffprobe")
+    def test_non_utf8_stdout_uses_replacement(
+        self, mock_resolve: MagicMock, mock_run: MagicMock, tmp_path: Path,
+    ) -> None:
+        """A cp1252 byte in ffprobe stdout must not kill the reader."""
+        media = tmp_path / "apostrophe.mkv"
+        media.touch()
+        raw = (
+            b'{"format": {"format_name": "matroska", "duration": "1.0", '
+            b'"tags": {"title": "Don\x92t"}}}'
+        )
+        decoded: dict[str, str] = {}
+
+        def fake_run(cmd, **kwargs):
+            stdout = raw.decode(
+                kwargs.get("encoding", "utf-8"),
+                errors=kwargs.get("errors", "strict"),
+            )
+            decoded["stdout"] = stdout
+            result = MagicMock()
+            result.stdout = stdout
+            result.stderr = ""
+            result.returncode = 0
+            return result
+
+        mock_run.side_effect = fake_run
+
+        r = probe(media)
+
+        assert isinstance(r, ProbeResult)
+        assert r.container_format == "matroska"
+        assert r.duration == 1.0
+        assert "\ufffd" in decoded["stdout"]
+        assert "Don" in decoded["stdout"]
+
 
 # ---------------------------------------------------------------------------
 # probe – failure cases

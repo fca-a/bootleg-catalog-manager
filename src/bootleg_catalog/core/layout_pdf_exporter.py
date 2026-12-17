@@ -1030,7 +1030,11 @@ _MEASURE_CONTINUOUS_HEIGHT_PX = 100_000.0
 # far applied (every break shifts everything after it).  Realistic
 # documents converge in 2-3 passes; the cap only guards a pathological
 # cascade — on expiry the current best markup is rendered as-is.
-_AVOID_MAX_PASSES = 8
+_AVOID_MAX_PASSES = 64
+# Extra add/prune passes after the main budget expires.  The post-loop
+# prune removes breaks and shifts everything after them, so the layout
+# must be re-measured; the tail re-adds any straddle that reappears.
+_AVOID_POST_PRUNE_PASSES = 8
 # A forced break starts the table ~2 px below the page top (measured:
 # Qt's page-top margin), so a wrapper only fits a fresh page if it
 # leaves that offset plus rounding to spare.  Anything taller would
@@ -1335,6 +1339,67 @@ def _orphaned_header_groups(
     return orphans
 
 
+def _prune_stale_breaks(
+    html: str,
+    page_config: PageConfig,
+    page_height: float | None,
+    wrapper_breaks: set[int],
+    header_breaks: set[int],
+    headers_usable: bool,
+    wrapper_total: int,
+    header_total: int,
+) -> tuple[set[int], set[int]]:
+    """Return the break sets with stale entries removed.
+
+    A break is stale when re-measuring without it no longer shows a
+    straddling wrapper / orphaned header.  An unverifiable probe keeps
+    its break — never remove a break that cannot be re-validated.
+    """
+    page_h = (
+        float(page_height)
+        if page_height is not None
+        else float(usable_height_px(page_config))
+    )
+    stale_wrappers: set[int] = set()
+    for index in sorted(wrapper_breaks):
+        probe = _measure_layout(
+            _apply_pagination(
+                html, wrapper_breaks - {index}, header_breaks,
+            ),
+            page_config,
+            page_height,
+        )
+        if probe is None or len(probe.wrappers) != wrapper_total:
+            continue
+        top, bottom = probe.wrappers[index]
+        still_needed = (
+            probe.wrapper_heights[index] < page_h - _AVOID_MIN_SLACK_PX
+            and (top % page_h) + (bottom - top) > page_h
+        )
+        if not still_needed:
+            stale_wrappers.add(index)
+    stale_headers: set[int] = set()
+    if headers_usable:
+        for index in sorted(header_breaks):
+            probe = _measure_layout(
+                _apply_pagination(
+                    html,
+                    wrapper_breaks - stale_wrappers,
+                    header_breaks - {index},
+                ),
+                page_config,
+                page_height,
+            )
+            if probe is None or len(probe.header_lines) != header_total:
+                continue
+            if index not in _orphaned_header_groups(probe, page_h):
+                stale_headers.add(index)
+    return (
+        wrapper_breaks - stale_wrappers,
+        header_breaks - stale_headers,
+    )
+
+
 def _avoid_straddle_breaks(
     html: str, page_config: PageConfig, page_height: float | None = None,
 ) -> str:
@@ -1414,48 +1479,79 @@ def _avoid_straddle_breaks(
             # the normal rules above re-add that break).  An
             # unverifiable probe keeps its break — never remove a
             # break that cannot be re-validated.
-            stale_wrappers: set[int] = set()
-            for index in sorted(wrapper_breaks):
-                probe = _measure_layout(
-                    _apply_pagination(
-                        html, wrapper_breaks - {index}, header_breaks,
-                    ),
-                    page_config,
-                    page_height,
-                )
-                if probe is None or len(probe.wrappers) != wrapper_total:
-                    continue
-                top, bottom = probe.wrappers[index]
-                still_needed = (
-                    probe.wrapper_heights[index] < page_h - _AVOID_MIN_SLACK_PX
-                    and (top % page_h) + (bottom - top) > page_h
-                )
-                if not still_needed:
-                    stale_wrappers.add(index)
-            stale_headers: set[int] = set()
-            if headers_usable:
-                for index in sorted(header_breaks):
-                    probe = _measure_layout(
-                        _apply_pagination(
-                            html,
-                            wrapper_breaks - stale_wrappers,
-                            header_breaks - {index},
-                        ),
-                        page_config,
-                        page_height,
-                    )
-                    if probe is None or len(probe.header_lines) != header_total:
-                        continue
-                    if index not in _orphaned_header_groups(probe, page_h):
-                        stale_headers.add(index)
-            if not stale_wrappers and not stale_headers:
+            pruned_wrappers, pruned_headers = _prune_stale_breaks(
+                html,
+                page_config,
+                page_height,
+                wrapper_breaks,
+                header_breaks,
+                headers_usable,
+                wrapper_total,
+                header_total,
+            )
+            if (
+                pruned_wrappers == wrapper_breaks
+                and pruned_headers == header_breaks
+            ):
                 return result
-            wrapper_breaks -= stale_wrappers
-            header_breaks -= stale_headers
+            wrapper_breaks = pruned_wrappers
+            header_breaks = pruned_headers
             continue
-        wrapper_breaks.update(new_wrappers)
-        header_breaks.update(new_headers)
-    return result
+        # Greedy: add only the EARLIEST straddle/orphan this pass. Adding
+        # all straddles at once lets the cascade accumulate ~100 breaks
+        # before pruning can run (see the 136-wrapper FCA case); adding
+        # one break per pass re-measures the shifted layout first.
+        if new_wrappers:
+            earliest = min(
+                new_wrappers,
+                key=lambda i: measure.wrappers[i][0],
+            )
+            wrapper_breaks.add(earliest)
+        elif new_headers:
+            header_breaks.add(min(new_headers))
+    # The loop exhausted _AVOID_MAX_PASSES.  Prune stale breaks, then
+    # re-measure: the prune removed breaks, so the layout used during
+    # the loop is stale and a wrapper may straddle again.  The tail
+    # repeats the greedy add/prune cycle for a bounded number of passes.
+    for _ in range(_AVOID_POST_PRUNE_PASSES):
+        wrapper_breaks, header_breaks = _prune_stale_breaks(
+            html,
+            page_config,
+            page_height,
+            wrapper_breaks,
+            header_breaks,
+            headers_usable,
+            wrapper_total,
+            header_total,
+        )
+        result = _apply_pagination(html, wrapper_breaks, header_breaks)
+        measure = _measure_layout(result, page_config, page_height)
+        if measure is None or len(measure.wrappers) != wrapper_total:
+            return html
+        if headers_usable and len(measure.header_lines) != header_total:
+            headers_usable = False
+            header_breaks.clear()
+        new_wrappers = {
+            index
+            for index, (top, bottom) in enumerate(measure.wrappers)
+            if index not in wrapper_breaks
+            and measure.wrapper_heights[index] < page_h - _AVOID_MIN_SLACK_PX
+            and (top % page_h) + (bottom - top) > page_h
+        }
+        new_headers: set[int] = set()
+        if headers_usable:
+            new_headers = (
+                _orphaned_header_groups(measure, page_h) - header_breaks
+            )
+        if not new_wrappers and not new_headers:
+            return result
+        if new_wrappers:
+            wrapper_breaks.add(
+                min(new_wrappers, key=lambda i: measure.wrappers[i][0])
+            )
+        elif new_headers:
+            header_breaks.add(min(new_headers))
+    return _apply_pagination(html, wrapper_breaks, header_breaks)
 
 
 # ---------------------------------------------------------------------------

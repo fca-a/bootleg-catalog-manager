@@ -2074,6 +2074,148 @@ class TestQtPagination:
         assert fixed == html, "fitting content must keep its natural flow"
         assert _PAGE_BREAK_MARKER not in fixed
 
+    def test_avoid_straddle_breaks_returns_final_sets_when_passes_exhaust(
+        self,
+    ) -> None:
+        """Exhausting all passes must re-apply the final break sets."""
+        from types import SimpleNamespace
+        from bootleg_catalog.core import layout_pdf_exporter as mod
+
+        html = mod._AVOID_MARKER * mod._AVOID_MAX_PASSES
+
+        def fake_apply(source, wrapper_breaks, header_breaks):
+            return (
+                source
+                + "|W=" + ",".join(str(i) for i in sorted(wrapper_breaks))
+                + "|H=" + ",".join(str(i) for i in sorted(header_breaks))
+            )
+
+        def fake_measure(result, page_config, page_height):
+            raw = result.split("|W=", 1)[1].split("|H=", 1)[0]
+            applied = {int(part) for part in raw.split(",") if part}
+            wrappers = [(0.0, 10.0) for _ in range(mod._AVOID_MAX_PASSES)]
+            for index in range(mod._AVOID_MAX_PASSES):
+                if index not in applied:
+                    wrappers[index] = (
+                        95.0 + index * 0.01,
+                        105.0 + index * 0.01,
+                    )
+            return SimpleNamespace(
+                wrappers=wrappers,
+                wrapper_heights=[10.0] * mod._AVOID_MAX_PASSES,
+                header_lines=[],
+                header_groups=[],
+            )
+
+        with patch.object(
+            mod, "_apply_pagination", side_effect=fake_apply,
+        ) as apply_mock, patch.object(
+            mod, "_measure_layout", side_effect=fake_measure,
+        ):
+            fixed = mod._avoid_straddle_breaks(
+                html, PageConfig(), page_height=100.0,
+            )
+
+        expected = fake_apply(
+            html, set(range(mod._AVOID_MAX_PASSES)), set(),
+        )
+        assert fixed == expected
+        assert apply_mock.call_args_list[-1].args[1] == set(
+            range(mod._AVOID_MAX_PASSES),
+        )
+        assert apply_mock.call_count == 2 * mod._AVOID_MAX_PASSES + 1
+
+    def test_avoid_straddle_breaks_adds_one_earliest_break_per_pass(
+        self,
+    ) -> None:
+        """Greedy loop adds only the earliest straddle each pass."""
+        from types import SimpleNamespace
+        from bootleg_catalog.core import layout_pdf_exporter as mod
+
+        html = mod._AVOID_MARKER * 21
+        expected_breaks = {5, 12, 20}
+
+        def fake_apply(source, wrapper_breaks, header_breaks):
+            return (
+                source
+                + "|W=" + ",".join(str(i) for i in sorted(wrapper_breaks))
+                + "|H=" + ",".join(str(i) for i in sorted(header_breaks))
+            )
+
+        def fake_measure(result, page_config, page_height):
+            raw = result.split("|W=", 1)[1].split("|H=", 1)[0]
+            applied = {int(part) for part in raw.split(",") if part}
+            straddles = expected_breaks - applied
+            wrappers = [
+                (
+                    95.0 + index * 0.01,
+                    105.0 + index * 0.01,
+                )
+                if index in straddles
+                else (0.0, 10.0)
+                for index in range(21)
+            ]
+            return SimpleNamespace(
+                wrappers=wrappers,
+                wrapper_heights=[10.0] * 21,
+                header_lines=[],
+                header_groups=[],
+            )
+
+        with patch.object(
+            mod, "_apply_pagination", side_effect=fake_apply,
+        ), patch.object(
+            mod, "_measure_layout", side_effect=fake_measure,
+        ):
+            fixed = mod._avoid_straddle_breaks(
+                html, PageConfig(), page_height=100.0,
+            )
+
+        assert fixed == fake_apply(html, expected_breaks, set())
+        final_w = fixed.split("|W=", 1)[1].split("|H=", 1)[0]
+        assert final_w == "5,12,20"
+
+    def test_post_prune_remeasure_re_adds_break(self) -> None:
+        """A prune that shifts the layout must be re-measured and fixed."""
+        from types import SimpleNamespace
+        from bootleg_catalog.core import layout_pdf_exporter as mod
+
+        html = mod._AVOID_MARKER
+        measurements = iter([
+            (95.0, 105.0),  # main pass: wrapper straddles
+            (0.0, 10.0),    # prune probe without break 0: stale
+            (95.0, 105.0),  # tail re-measure after prune: straddles again
+            (95.0, 105.0),  # next prune probe: break is needed
+            (0.0, 10.0),    # stable with break re-added
+        ])
+
+        def fake_apply(source, wrapper_breaks, header_breaks):
+            return (
+                source
+                + "|W=" + ",".join(str(i) for i in sorted(wrapper_breaks))
+                + "|H=" + ",".join(str(i) for i in sorted(header_breaks))
+            )
+
+        def fake_measure(result, page_config, page_height):
+            top, bottom = next(measurements)
+            return SimpleNamespace(
+                wrappers=[(top, bottom)],
+                wrapper_heights=[10.0],
+                header_lines=[],
+                header_groups=[],
+            )
+
+        with patch.object(mod, "_AVOID_MAX_PASSES", 1), patch.object(
+            mod, "_apply_pagination", side_effect=fake_apply,
+        ), patch.object(
+            mod, "_measure_layout", side_effect=fake_measure,
+        ):
+            fixed = mod._avoid_straddle_breaks(
+                html, PageConfig(), page_height=100.0,
+            )
+
+        assert fixed == fake_apply(html, {0}, set())
+
     def test_recording_straddling_page_break_moves_whole(
         self, tmp_path: Path,
     ) -> None:

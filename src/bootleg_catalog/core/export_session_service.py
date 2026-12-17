@@ -348,6 +348,24 @@ class ExportSessionService:
         self._dirty = True
         return moved
 
+    def reorder_mark(
+        self,
+        mark: SessionMark,
+        before_recording: int,
+        *,
+        before_mark: SessionMark | None = None,
+        after_mark: SessionMark | None = None,
+    ) -> SessionMark:
+        """Reposition a mark from a drag-and-drop and mark the session dirty."""
+        moved = self._session.reorder_mark(
+            mark,
+            before_recording,
+            before_mark=before_mark,
+            after_mark=after_mark,
+        )
+        self._dirty = True
+        return moved
+
     def update_recording(
         self,
         source_path: str,

@@ -68,6 +68,7 @@ from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
     QItemSelectionModel,
+    QModelIndex,
     QObject,
     QPoint,
     Qt,
@@ -5554,3 +5555,164 @@ class TestDividerMarksUI:
             win._remove_btn.click()
         assert service.session.mark_count == 0
         assert win._table_model.rowCount() == 1
+
+    def test_mark_row_flags_drag_enabled(self, qt_app) -> None:
+        from bootleg_catalog.core.export_session import SessionMark
+
+        service = _make_service()
+        service.session.add_recording(_make_recording(source_path="C:/media/a.mkv"))
+        service.session.insert_mark(SessionMark("divider", "D", 0))
+        win = ExportPreviewWindow(service)
+        model = win._table_model
+        mark_row = next(
+            r for r in range(model.rowCount())
+            if model.row_kind(r) == "mark"
+        )
+        rec_row = next(
+            r for r in range(model.rowCount())
+            if model.row_kind(r) == "recording"
+        )
+        mark_flags = model.flags(model.index(mark_row, 0))
+        rec_flags = model.flags(model.index(rec_row, 0))
+        assert mark_flags & Qt.ItemFlag.ItemIsDragEnabled
+        assert mark_flags & Qt.ItemFlag.ItemIsDropEnabled
+        assert not (rec_flags & Qt.ItemFlag.ItemIsDragEnabled)
+        assert rec_flags & Qt.ItemFlag.ItemIsDropEnabled
+        assert model.supportedDropActions() == Qt.DropAction.MoveAction
+        assert model.mimeTypes() == [model.MARK_ROW_MIME]
+
+    def test_drop_mark_moves_before_recording(self, qt_app) -> None:
+        from bootleg_catalog.core.export_session import SessionMark
+
+        service = _make_service()
+        for i in range(3):
+            service.session.add_recording(
+                _make_recording(source_path=f"C:/media/r{i}.mkv")
+            )
+        service.session.insert_mark(SessionMark("divider", "Move me", 3))
+        win = ExportPreviewWindow(service)
+        model = win._table_model
+        source_row = next(
+            r for r in range(model.rowCount())
+            if model.row_kind(r) == "mark"
+        )
+        mime = model.mimeData([model.index(source_row, 0)])
+        assert mime is not None
+        assert model.canDropMimeData(
+            mime, Qt.DropAction.MoveAction, 1, 0, QModelIndex(),
+        )
+        assert model.dropMimeData(
+            mime, Qt.DropAction.MoveAction, 1, 0, QModelIndex(),
+        )
+        assert service.session.marks[0].before_recording == 1
+        # A recording row cannot be dragged.
+        assert model.mimeData([model.index(0, 0)]) is None
+
+    def test_drop_mark_between_marks(self, qt_app) -> None:
+        from bootleg_catalog.core.export_session import SessionMark
+
+        service = _make_service()
+        service.session.add_recording(_make_recording(source_path="C:/media/r0.mkv"))
+        service.session.add_recording(_make_recording(source_path="C:/media/r1.mkv"))
+        first = SessionMark("divider", "First", 1)
+        second = SessionMark("divider", "Second", 1)
+        service.session.insert_mark(first)
+        service.session.insert_mark(second)
+        win = ExportPreviewWindow(service)
+        model = win._table_model
+        assert [m.text for m in service.session.marks] == ["First", "Second"]
+        first_row = next(
+            r for r in range(model.rowCount())
+            if model.mark_at(r) is first
+        )
+        second_row = next(
+            r for r in range(model.rowCount())
+            if model.mark_at(r) is second
+        )
+        mime = model.mimeData([model.index(second_row, 0)])
+        assert mime is not None
+        assert model.dropMimeData(
+            mime, Qt.DropAction.MoveAction, first_row, 0, QModelIndex(),
+        )
+        assert [m.text for m in service.session.marks] == ["Second", "First"]
+        assert all(m.before_recording == 1 for m in service.session.marks)
+
+    def test_add_divider_uses_visible_preview(self, qt_app) -> None:
+        service = _make_service()
+        for i in range(4):
+            service.session.add_recording(
+                _make_recording(source_path=f"C:/media/r{i}.mkv")
+            )
+        win = ExportPreviewWindow(service)
+        assert not win._table.selectionModel().hasSelection()
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.PreviewWidget."
+            "current_recording_index",
+            return_value=3,
+        ), patch(
+            "bootleg_catalog.ui.export_preview_window.QInputDialog.getText",
+            return_value=("Visible", True),
+        ):
+            win._on_add_divider()
+        assert service.session.marks[0].before_recording == 3
+
+    def test_add_divider_falls_back_to_end(self, qt_app) -> None:
+        service = _make_service()
+        for i in range(2):
+            service.session.add_recording(
+                _make_recording(source_path=f"C:/media/r{i}.mkv")
+            )
+        win = ExportPreviewWindow(service)
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.PreviewWidget."
+            "current_recording_index",
+            return_value=None,
+        ), patch(
+            "bootleg_catalog.ui.export_preview_window.QInputDialog.getText",
+            return_value=("End", True),
+        ):
+            win._on_add_divider()
+        assert service.session.marks[0].before_recording == 2
+
+    def test_add_divider_uses_selection_first(self, qt_app) -> None:
+        service = _make_service()
+        for i in range(3):
+            service.session.add_recording(
+                _make_recording(source_path=f"C:/media/r{i}.mkv")
+            )
+        win = ExportPreviewWindow(service)
+        win._table.selectRow(1)
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.PreviewWidget."
+            "current_recording_index",
+            return_value=0,
+        ), patch(
+            "bootleg_catalog.ui.export_preview_window.QInputDialog.getText",
+            return_value=("Selected", True),
+        ):
+            win._on_add_divider()
+        assert service.session.marks[0].before_recording == 1
+
+
+class TestPreviewRecordingPageMapping:
+    def test_current_recording_index_returns_min_on_visible_page(
+        self, qt_app,
+    ) -> None:
+        widget = PreviewWidget()
+        page0 = QFrame(widget)
+        page0.setGeometry(0, 0, 100, 100)
+        page1 = QFrame(widget)
+        page1.setGeometry(0, 120, 100, 100)
+        widget.show()
+        qt_app.processEvents()
+        widget._pages = [page0, page1]
+        widget._recording_pages = {5: {0, 1}, 2: {0}, 4: {1}}
+        widget._scroll.verticalScrollBar().setValue(0)
+        qt_app.processEvents()
+        assert widget.current_recording_index() == 2
+        # Visible page has no recording -> walk to the next page.
+        widget._recording_pages = {4: {1}}
+        assert widget.current_recording_index() == 4
+        # No recordings at all -> None (and UI falls back to the end).
+        widget._recording_pages = {}
+        assert widget.current_recording_index() is None

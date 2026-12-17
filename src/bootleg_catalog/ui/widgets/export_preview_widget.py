@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -560,6 +560,8 @@ class PreviewWidget(QWidget):
         self._user_chose_zoom = False
         self._pages: list[QFrame] = []
         self._page: QFrame | None = None
+        # Global recording index -> set of measured page indices it touches.
+        self._recording_pages: dict[int, set[int]] = {}
         # Phase A results: one measured layout per page (ops are replayed
         # by _render_page) and the subset currently materialised as widgets.
         self._layouts: list[_PageLayout] = []
@@ -824,6 +826,7 @@ class PreviewWidget(QWidget):
         self._pages = []
         self._layouts = []
         self._rendered_pages = set()
+        self._recording_pages = {}
         self._cursor = 0
 
         # Page geometry for the current zoom.
@@ -943,7 +946,13 @@ class PreviewWidget(QWidget):
                     self._flow_spacer(_RECORDING_GAP_PX)
                 # Marks inside a show render between recordings.
                 emit_marks(next_recording_index)
+                global_rec_idx = next_recording_index
+                page_before = len(self._layouts) - 1
                 self._flow_recording(resolved_rec, scale)
+                page_after = len(self._layouts) - 1
+                self._recording_pages.setdefault(global_rec_idx, set()).update(
+                    range(page_before, page_after + 1)
+                )
                 next_recording_index += 1
 
         emit_marks(next_recording_index)
@@ -1077,6 +1086,59 @@ class PreviewWidget(QWidget):
             offsets.append(y)
             y += self._page_h + spacing
         return offsets
+
+    def _page_y_ranges(self) -> list[tuple[int, int]]:
+        """Return ``(top, bottom)`` desk coordinates for each page."""
+        ranges: list[tuple[int, int] | None] = []
+        for page in self._pages:
+            geom = page.geometry() if hasattr(page, "geometry") else None
+            if geom is not None and geom.height() > 0:
+                ranges.append((geom.y(), geom.y() + geom.height()))
+            else:
+                ranges.append(None)
+        if any(r is None for r in ranges):
+            offsets = self._page_offsets()
+            page_h = getattr(self, "_page_h", 1) or 1
+            for i, current in enumerate(ranges):
+                if current is None:
+                    y = offsets[i] if i < len(offsets) else 0
+                    ranges[i] = (y, y + page_h)
+        return [r for r in ranges if r is not None]
+
+    def current_recording_index(self) -> int | None:
+        """Global index of the first recording visible at the top of the
+        scroll viewport.
+
+        Returns ``None`` if the preview has no recordings or the visible
+        pages have none.
+        """
+        if not self._recording_pages or not self._pages:
+            return None
+        desk_top = self._scroll.viewport().mapTo(self._desk, QPoint(0, 0)).y()
+        ranges = self._page_y_ranges()
+        if not ranges:
+            return None
+        page_index: int | None = None
+        for idx, (top, bottom) in enumerate(ranges):
+            if top <= desk_top < bottom:
+                page_index = idx
+                break
+        if page_index is None:
+            for idx, (top, _bottom) in enumerate(ranges):
+                if top >= desk_top:
+                    page_index = idx
+                    break
+        if page_index is None:
+            return None
+        for idx in range(page_index, len(ranges)):
+            matching = [
+                rec_idx
+                for rec_idx, pages in self._recording_pages.items()
+                if idx in pages
+            ]
+            if matching:
+                return min(matching)
+        return None
 
     def _visible_page_indices(self) -> set[int]:
         """Page indices inside the viewport, plus one page of overscan."""

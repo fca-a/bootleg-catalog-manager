@@ -359,11 +359,18 @@ class ExportPreviewWindow(QMainWindow):
 
         # --- Recordings table ---
         self._table_model = RecordingTableModel(self)
+        self._table_model.set_mark_reorder_handler(self._handle_mark_reorder)
+        self._table_model.drop_completed.connect(self._refresh)
         self._table = QTableView(self)
         self._table.setModel(self._table_model)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._table.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self._table.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self._table.setDragEnabled(True)
+        self._table.setAcceptDrops(True)
+        self._table.setDropIndicatorShown(True)
         self._table.verticalHeader().setVisible(False)
         self._table.horizontalHeader().setStretchLastSection(True)
         self._table.setMaximumHeight(200)
@@ -752,8 +759,25 @@ class ExportPreviewWindow(QMainWindow):
         self._refresh_preview()
         self._update_title()
 
+    def _handle_mark_reorder(
+        self,
+        mark: SessionMark,
+        before_recording: int,
+        before_mark: SessionMark | None,
+        after_mark: SessionMark | None,
+    ) -> bool:
+        """Apply a drag-and-drop mark reorder through the service."""
+        self._service.reorder_mark(
+            mark,
+            before_recording,
+            before_mark=before_mark,
+            after_mark=after_mark,
+        )
+        return True
+
     def _refresh_table(self) -> None:
         """Reload the table model from the session state."""
+        self._table_model.set_session(self._service.session)
         recordings = list(self._service.session.recordings)
         marks = list(self._service.session.marks)
         self._table_model.set_content(recordings, marks)
@@ -854,12 +878,16 @@ class ExportPreviewWindow(QMainWindow):
                         if candidate.source_path == rec.source_path:
                             position = idx
                             break
+        else:
+            visible_idx = self._preview_widget.current_recording_index()
+            if visible_idx is not None:
+                position = max(0, min(visible_idx, len(recordings)))
         text, ok = QInputDialog.getText(
             self,
             self.tr("Add Divider"),
             self.tr("Divider text:"),
         )
-        if not ok:
+        if not ok or not text.strip():
             return
         self._service.add_mark(
             SessionMark(kind="divider", text=text, before_recording=position)

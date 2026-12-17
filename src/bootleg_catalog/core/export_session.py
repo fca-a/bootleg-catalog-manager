@@ -182,6 +182,63 @@ class ExportSession:
         self._sort_marks()
         return mark
 
+    def reorder_mark(
+        self,
+        mark: SessionMark,
+        before_recording: int,
+        *,
+        before_mark: SessionMark | None = None,
+        after_mark: SessionMark | None = None,
+    ) -> SessionMark:
+        """Move *mark* to a new flow position and relative mark order.
+
+        Used by drag-and-drop: the mark is removed by identity, its
+        ``before_recording`` is updated, and it is inserted immediately
+        before *before_mark* or after *after_mark* when supplied.  With
+        neither anchor it is placed after the last mark sharing the new
+        position (or in sorted position order when none matches).
+        """
+        position = max(0, min(before_recording, len(self._recordings)))
+        self._marks = [m for m in self._marks if m is not mark]
+        mark.before_recording = position
+
+        def _identity_index(target: SessionMark | None) -> int | None:
+            if target is None:
+                return None
+            for idx, existing in enumerate(self._marks):
+                if existing is target:
+                    return idx
+            return None
+
+        insert_at: int | None = None
+        if before_mark is not None:
+            found = _identity_index(before_mark)
+            if found is not None:
+                insert_at = found
+        if insert_at is None and after_mark is not None:
+            found = _identity_index(after_mark)
+            if found is not None:
+                insert_at = found + 1
+        if insert_at is None:
+            same = [
+                idx
+                for idx, existing in enumerate(self._marks)
+                if existing.before_recording == position
+            ]
+            if same:
+                insert_at = same[-1] + 1
+            else:
+                insert_at = next(
+                    (
+                        idx
+                        for idx, existing in enumerate(self._marks)
+                        if existing.before_recording > position
+                    ),
+                    len(self._marks),
+                )
+        self._marks.insert(insert_at, mark)
+        return mark
+
     # -- Mutation --------------------------------------------------------
 
     def add_recording(self, recording: ExportRecording) -> None:

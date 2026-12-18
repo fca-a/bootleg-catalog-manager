@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     app = BootlegCatalogApplication(args)
     # Non-Windows platforms use Fusion so dialog buttons follow the
     # cross-platform order.  Windows keeps its native style and order.
-    if sys.platform != "win32":
+    if sys.platform != "linux":
         app.setStyle("Fusion")
     settings = load_settings()
     # Saved UI language — installed before any window is constructed.

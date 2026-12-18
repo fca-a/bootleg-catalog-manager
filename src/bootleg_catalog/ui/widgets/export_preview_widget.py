@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QTimer, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QTimer, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
 
 from bootleg_catalog.core.field_resolver import ResolvedElement, ResolvedLine
 from bootleg_catalog.core.layout_pdf_exporter import (
+    _load_font,
     resolve_logo_slot,
     resolve_text_slot,
 )
@@ -818,8 +819,16 @@ class PreviewWidget(QWidget):
                 item = self._pages_box.takeAt(0)
                 w = item.widget()
                 if w is not None:
-                    w.setParent(None)
+                    # Hide before scheduling deletion: setParent(None) would
+                    # turn the page frame into a visible top-level window
+                    # until deleteLater runs (white flash on every resize).
+                    w.hide()
                     w.deleteLater()
+                    # Flush just this widget's deferred delete so hidden
+                    # stale pages do not linger as children of the desk.
+                    QCoreApplication.sendPostedEvents(
+                        w, QEvent.Type.DeferredDelete,
+                    )
                 del item
         finally:
             scroll_bar.blockSignals(False)
@@ -1070,8 +1079,13 @@ class PreviewWidget(QWidget):
                 item = layout.takeAt(0)
                 widget = item.widget()
                 if widget is not None:
-                    widget.setParent(None)
+                    # Keep the child parented (setParent(None) makes it a
+                    # top-level window) and hide it before deferred deletion.
+                    widget.hide()
                     widget.deleteLater()
+                    QCoreApplication.sendPostedEvents(
+                        widget, QEvent.Type.DeferredDelete,
+                    )
                 del item
         self._rendered_pages.discard(index)
 
@@ -1518,19 +1532,19 @@ class PreviewWidget(QWidget):
         doc = self._document
         layout = doc.layout if doc is not None else None
         style = getattr(layout, "divider_header_style", None)
-        size = 14
-        bold = True
-        italic = False
         color: str | None = None
         if style is not None:
-            if getattr(style, "font_size", None):
-                size = style.font_size
-            bold = bool(getattr(style, "bold", False))
-            italic = bool(getattr(style, "italic", False))
             color = _valid_hex(getattr(style, "color", None))
-        font = _make_qfont(None, fallback_size=size, scale=scale)
-        font.setBold(bold)
-        font.setItalic(italic)
+        # Same font resolution as the PDF exporter: body_font family via
+        # _load_font, 14 pt default, bold unless a style explicitly says
+        # otherwise, and the style's italic flag.
+        font = _make_qfont(style, fallback_size=14, scale=scale)
+        if style is None:
+            font.setBold(True)
+        page_config = (
+            doc.layout.page_config if doc is not None else self._page_config
+        )
+        font.setFamily(_load_font(page_config.body_font))
         bg_hex = self._show_header_background or "#CCCCCC"
         height = _estimate_height_px(mark.text, font, self._content_w) + 24
         self._ensure_room(height)

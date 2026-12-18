@@ -3681,3 +3681,122 @@ def test_divider_marks_follow_flow_order_and_style() -> None:
     assert "background-color:#ABCDEF" in html
     assert "font-size:18pt" in html
     assert "font-weight:bold" in html
+
+
+def test_mark_before_straddling_wrapper_breaks_before_mark() -> None:
+    """A divider immediately before a straddling wrapper moves with it."""
+    from bootleg_catalog.core import layout_pdf_exporter as mod
+    from bootleg_catalog.core.layout_pdf_exporter import (
+        _AVOID_MARKER,
+        _BREAK_PLACEHOLDER,
+        _DIVIDER_MARKER,
+        _PAGE_BREAK_MARKER,
+        _avoid_straddle_breaks,
+        _measure_layout,
+        build_document_html,
+    )
+    from bootleg_catalog.models.resolved_export import ResolvedMark
+
+    layout = _make_layout()
+    recordings = [
+        _make_long_recording(30, source_path="C:/media/filler.mkv"),
+        _make_long_recording(20, source_path="C:/media/target.mkv"),
+    ]
+    section = ResolvedShowSection(
+        show_name="Shows",
+        header_lines=[ResolvedLine(elements=[ResolvedElement(text="Shows")])],
+        recordings=recordings,
+    )
+    doc = ResolvedExportDocument(
+        layout=layout,
+        show_sections=[section],
+        separator=None,
+        marks=[ResolvedMark("divider", "KEEP-WITH-NEXT", 1)],
+    )
+    html = build_document_html(doc)
+    page_config = layout.page_config
+
+    base = _measure_layout(html, page_config)
+    assert base is not None
+    assert len(base.wrappers) == 2
+    assert len(base.mark_lines) == 1
+    mark_top, mark_bottom, follower = base.mark_lines[0]
+    assert follower == 1
+    target_top, target_bottom = base.wrappers[1]
+    target_height = base.wrapper_heights[1]
+
+    # Pick a page height whose first boundary falls inside the marked
+    # target wrapper: it straddles, yet it would fit on a fresh page.
+    page_h = (target_top + target_bottom) / 2.0
+    assert target_height < page_h - mod._AVOID_MIN_SLACK_PX
+    assert target_top < page_h < target_bottom
+    assert mark_top < target_top and mark_bottom < target_top
+
+    fixed = _avoid_straddle_breaks(html, page_config, page_height=page_h)
+    assert fixed.count(_PAGE_BREAK_MARKER) == 1
+    assert (
+        f"{_BREAK_PLACEHOLDER}{_DIVIDER_MARKER}" in fixed
+    ), "the break must be inserted before the divider mark"
+    assert f"{_BREAK_PLACEHOLDER}{_AVOID_MARKER}" not in fixed
+
+    final = _measure_layout(fixed, page_config, page_h)
+    assert final is not None
+    assert mod._orphaned_mark_blocks(final, page_h) == set()
+    for index, (top, bottom) in enumerate(final.wrappers):
+        height = final.wrapper_heights[index]
+        if height >= page_h - mod._AVOID_MIN_SLACK_PX:
+            continue
+        assert (top % page_h) + height <= page_h + 1e-6, (
+            f"wrapper {index} still crosses a page boundary"
+        )
+
+
+def test_divider_html_style_matches_preview_qfont_default(qt_app) -> None:
+    """Default divider typography is identical in PDF HTML and Preview."""
+    from bootleg_catalog.core.layout_pdf_exporter import (
+        _divider_block_html,
+        _load_font,
+        build_document_html,
+    )
+    from bootleg_catalog.models.resolved_export import ResolvedMark
+    from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
+
+    layout = _make_layout()
+    recording = ResolvedRecording(
+        recording=_make_recording("C:/media/divider.mkv"),
+        lines=[ResolvedLine(elements=[ResolvedElement(text="BODY")])],
+    )
+    section = ResolvedShowSection(
+        show_name="Show",
+        header_lines=[ResolvedLine(elements=[ResolvedElement(text="Show")])],
+        recordings=[recording],
+    )
+    doc = ResolvedExportDocument(
+        layout=layout,
+        show_sections=[section],
+        separator=None,
+        marks=[ResolvedMark("divider", "SECTION", 0)],
+    )
+    body_family = _load_font(layout.page_config.body_font)
+    html = build_document_html(doc)
+    block = _divider_block_html(doc.marks[0], layout, body_family, None)
+    assert block in html
+    assert f"font-family:&quot;{body_family}&quot;" in block
+    assert "font-size:14pt" in block
+    assert block.count("font-weight:bold") == 1
+    assert "font-weight:normal" not in block
+    assert "font-style:normal" in block
+
+    widget = PreviewWidget()
+    widget.set_document(doc)
+    divider_ops = [
+        op for layout_page in widget._layouts
+        for op in layout_page.ops
+        if op[0] == "divider"
+    ]
+    assert len(divider_ops) == 1
+    font = divider_ops[0][2]
+    assert font.family() == body_family
+    assert font.pointSizeF() == pytest.approx(14 * widget._scale)
+    assert font.bold() is True
+    assert font.italic() is False

@@ -449,6 +449,38 @@ class TestPreviewWidget:
         assert first_calls == 1
         assert ctor.call_count == 1
 
+    def test_rebuild_keeps_old_page_frames_parented(
+        self, qt_app,
+    ) -> None:
+        """Rebuilding hides pages instead of orphaning them as top-levels."""
+        import bootleg_catalog.ui.widgets.export_preview_widget as mod
+
+        doc = _screenshot_doc([], n=1)
+        widget = PreviewWidget()
+        widget.set_document(doc)
+        old_pages = list(widget._pages)
+        assert old_pages, "fixture must materialise at least one page"
+        # Defer the actual destruction briefly so the hidden old frames can
+        # be inspected: they must still be parented, never top-level.
+        with patch.object(mod.QCoreApplication, "sendPostedEvents"):
+            widget._rebuild()
+            for page in old_pages:
+                assert page.parent() is not None, (
+                    "old page frame became a top-level window (white flash)"
+                )
+                assert page.isHidden()
+        for page in widget._pages:
+            assert page.parent() is widget._desk
+        for page in old_pages:
+            QCoreApplication.sendPostedEvents(page, QEvent.Type.DeferredDelete)
+        del old_pages
+        top_level_pages = [
+            w for w in QApplication.topLevelWidgets()
+            if isinstance(w, QFrame) and w.objectName() == "previewPage"
+        ]
+        assert top_level_pages == []
+        assert all(page.parent() is not None for page in widget._pages)
+
     def test_pixmap_cache_invalidated_on_mtime_change(
         self, qt_app, tmp_path: Path,
     ) -> None:

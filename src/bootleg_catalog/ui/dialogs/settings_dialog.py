@@ -44,6 +44,7 @@ class SettingsDialog(QDialog):
             type_suggestions=list(settings.type_suggestions),
             source_suggestions=list(settings.source_suggestions),
             quality_suggestions=list(settings.quality_suggestions),
+            trade_status_suggestions=list(settings.trade_status_suggestions),
             nft_until_text=settings.nft_until_text,
             language=settings.language,
             last_dirs=dict(settings.last_dirs),

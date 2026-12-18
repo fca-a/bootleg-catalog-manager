@@ -46,6 +46,7 @@ XLSX paths and are unchanged.
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import re
@@ -67,6 +68,8 @@ from bootleg_catalog.models.layout_model import (
 )
 from bootleg_catalog.models.resolved_export import ResolvedExportDocument
 from bootleg_catalog.utils.paths import app_data_dir
+
+_LOG = logging.getLogger(__name__)
 
 
 class LayoutPDFExportError(Exception):
@@ -671,7 +674,7 @@ def _screenshot_rows_html(
 def _divider_block_html(
     mark,
     layout,
-    header_font: str,
+    body_font: str,
     header_bg: str | None,
 ) -> str:
     """Render a divider/chapter mark as a full-width shaded block."""
@@ -687,19 +690,24 @@ def _divider_block_html(
         italic = bool(getattr(style, "italic", False))
         color = _valid_hex(getattr(style, "color", None)) or "#000000"
     fill = header_bg or "#CCCCCC"
+    # The divider uses the resolved BODY family (same as the Preview's
+    # divider QFont), never the header family, so both render identically.
+    # A single font-weight declaration avoids double-bold inheritance.
+    # Declare the font properties FIRST: _HEADER_MARKER is the prefix
+    # ``<div style="margin:0; padding:0; `` and must only match real Show
+    # Header divs, never the inner div of a divider block.
     css = (
-        f"margin:0; padding:0; page-break-after:avoid; "
-        f"font-family:&quot;{_esc(header_font)}&quot;; "
+        f"font-family:&quot;{_esc(body_font)}&quot;; "
         f"font-size:{font_size}pt; color:{color}; "
         f"font-weight:{'bold' if bold else 'normal'}; "
-        f"font-style:{'italic' if italic else 'normal'};"
+        f"font-style:{'italic' if italic else 'normal'}; "
+        f"margin:0; padding:0; page-break-after:avoid;"
     )
     return (
-        f'<table width="100%" border="0" cellspacing="0" cellpadding="0" '
-        f'style="background-color:{fill}; page-break-inside:avoid; '
+        f"{_DIVIDER_MARKER}{fill}; page-break-inside:avoid; "
         f'margin:10px 0;">'
         f'<tr><td style="padding:4px 8px;">'
-        f'<div style="{css}">{_esc(mark.text)}</div>'
+        f'<div style="{css}">{_DIVIDER_SENTINEL}{_esc(mark.text)}</div>'
         f"</td></tr></table>"
     )
 
@@ -751,7 +759,7 @@ def build_document_html(
     def emit_marks(position: int) -> None:
         for mark in marks_by_pos.pop(position, []):
             body.append(
-                _divider_block_html(mark, document.layout, header_font, header_bg)
+                _divider_block_html(mark, document.layout, body_font, header_bg)
             )
 
     next_recording_index = 0
@@ -890,7 +898,7 @@ def build_document_html(
 # Document construction (shared by render and measurement)
 # ---------------------------------------------------------------------------
 
-def _apply_native_formatting(doc) -> None:
+def _apply_native_formatting(doc, *, keep_markers: bool = False) -> None:
     """Turn marker sentinels into native ``QTextBlockFormat`` state.
 
     CSS block backgrounds and CSS page-break rules are unreliable in
@@ -976,7 +984,12 @@ def _apply_native_formatting(doc) -> None:
             print(f"[pdf] PAGE_BREAK applied on block: {block.text()[:30]!r}", flush=True)
             
     # Defensive sweep: no marker may survive into the rendered text.
-    for marker in (_BG_END_MARKER, _PAGE_BREAK_MARKER):
+    # Measurement keeps the zero-width divider sentinel so it can locate
+    # divider blocks; the final render always strips it.
+    markers = [_BG_END_MARKER, _PAGE_BREAK_MARKER]
+    if not keep_markers:
+        markers.append(_DIVIDER_SENTINEL)
+    for marker in markers:
         while True:
             leftover = doc.find(marker)
             if leftover.isNull():
@@ -988,6 +1001,8 @@ def _make_text_document(
     html: str,
     page_config: PageConfig,
     page_height: float | None = None,
+    *,
+    keep_markers: bool = False,
 ):
     """Build the QTextDocument used both to render and to measure.
 
@@ -1014,7 +1029,7 @@ def _make_text_document(
     doc.setDefaultFont(QFont(_load_font(page_config.body_font)))
     doc.setHtml(html)
     # Native post-processing: markers become block formats, never text.
-    _apply_native_formatting(doc)
+    _apply_native_formatting(doc, keep_markers=keep_markers)
     # Rule 1: constrain the text column to the usable pixel width —
     # this is what makes Qt wrap text and flow images inside the
     # page margins (CSS width is ignored).
@@ -1066,6 +1081,17 @@ _AVOID_MARKER = (
 # native break goes on the header group's FIRST line, which carries the
 # whole group onto the next page together with its recording.
 _HEADER_MARKER = '<div style="margin:0; padding:0; '
+# Divider mark block prefix.  Dividers are separate root-level tables
+# (never merged with the Show Header); the measurement pass keeps each
+# one with the recording wrapper that immediately follows it.
+_DIVIDER_MARKER = (
+    '<table width="100%" border="0" cellspacing="0" cellpadding="0" '
+    'style="background-color:'
+)
+# Zero-width sentinel placed at the start of the divider text so the
+# measurement layout can find the divider block without changing its
+# geometry.  It is stripped from the final rendered document.
+_DIVIDER_SENTINEL = "\u2060\u200b\u2060"
 # The forced-break sentinel must live in a root-level paragraph of its
 # own, placed immediately BEFORE the table (or header div) that has to
 # start a fresh page.  A bare sentinel text node before a table is not a
@@ -1126,24 +1152,33 @@ class _LayoutMeasure(NamedTuple):
     wrapper_heights: list[float]
     header_lines: list[tuple[float, float, float | None]]
     header_groups: list[tuple[int, int]]
+    # (top, bottom, following_wrapper_index_or_None) per divider block, in
+    # document order.  ``following_wrapper_index`` is set only when the
+    # divider is immediately followed by a recording wrapper in the HTML.
+    mark_lines: list[tuple[float, float, int | None]] = []
 
 
 def _marker_items(html: str) -> list[tuple[str, int, int]]:
     """All break markers in *html* as ``(kind, position, index)``.
 
-    ``kind`` is ``"wrapper"`` or ``"header"``; ``index`` counts markers
-    of that kind in document order (the id the measurement pass keys
-    breaks on).  *html* must be BASE markup — forced markers embed the
-    base marker as a prefix and would double-count.
+    ``kind`` is ``"wrapper"``, ``"header"`` or ``"mark"``; ``index``
+    counts markers of that kind in document order (the id the
+    measurement pass keys breaks on).  *html* must be BASE markup —
+    forced markers embed the base marker as a prefix and would
+    double-count.
     """
     items: list[tuple[str, int, int]] = []
     cursor = 0
-    wrapper_i = header_i = 0
+    wrapper_i = header_i = mark_i = 0
     while True:
         wpos = html.find(_AVOID_MARKER, cursor)
         hpos = html.find(_HEADER_MARKER, cursor)
+        mpos = html.find(_DIVIDER_MARKER, cursor)
         candidates = [
-            (pos, kind) for pos, kind in ((wpos, "wrapper"), (hpos, "header"))
+            (pos, kind)
+            for pos, kind in (
+                (wpos, "wrapper"), (hpos, "header"), (mpos, "mark"),
+            )
             if pos != -1
         ]
         if not candidates:
@@ -1152,6 +1187,9 @@ def _marker_items(html: str) -> list[tuple[str, int, int]]:
         if kind == "wrapper":
             items.append(("wrapper", pos, wrapper_i))
             wrapper_i += 1
+        elif kind == "mark":
+            items.append(("mark", pos, mark_i))
+            mark_i += 1
         else:
             items.append(("header", pos, header_i))
             header_i += 1
@@ -1185,15 +1223,16 @@ def _apply_pagination(
     html: str,
     wrapper_breaks: set[int],
     header_breaks: set[int],
+    mark_breaks: set[int] | None = None,
 ) -> str:
     """Rebuild *html* with the forced breaks currently in the sets.
 
     Chain rule: a break only applies when the PREVIOUS marker's break
-    did not apply, unless both are wrappers.  A header forced to a
-    fresh page must carry its first recording with it — breaking the
-    wrapper as well would park the header alone again (the orphan this
-    pass exists to prevent) — while wrapper→wrapper breaks (Fix 3's
-    whole-recording priority) stay independent.
+    did not apply, unless both are wrappers.  A header or divider mark
+    forced to a fresh page must carry its first recording with it —
+    breaking the wrapper as well would park the header/mark alone again
+    (the orphan this pass exists to prevent) — while wrapper→wrapper
+    breaks (Fix 3's whole-recording priority) stay independent.
 
     The breaks are zero-height sentinel paragraphs inserted as a
     SIBLING immediately before the target table/header div;
@@ -1201,14 +1240,19 @@ def _apply_pagination(
     ``PageBreak_AlwaysBefore`` when the measurement/render document is
     built.
     """
+    if mark_breaks is None:
+        mark_breaks = set()
     items = _marker_items(html)
     if not items:
         return html
     applied: list[bool] = []
     for i, (kind, _pos, index) in enumerate(items):
-        in_set = index in (
-            wrapper_breaks if kind == "wrapper" else header_breaks
-        )
+        if kind == "wrapper":
+            in_set = index in wrapper_breaks
+        elif kind == "mark":
+            in_set = index in mark_breaks
+        else:
+            in_set = index in header_breaks
         if i == 0:
             ok = in_set
         else:
@@ -1233,6 +1277,20 @@ def _apply_pagination(
     return "".join(out)
 
 
+def _apply_breaks(
+    html: str,
+    wrapper_breaks: set[int],
+    header_breaks: set[int],
+    mark_breaks: set[int],
+) -> str:
+    """Call :func:`_apply_pagination`, keeping 3-arg test doubles working."""
+    if mark_breaks:
+        return _apply_pagination(
+            html, wrapper_breaks, header_breaks, mark_breaks,
+        )
+    return _apply_pagination(html, wrapper_breaks, header_breaks)
+
+
 def _wrapper_extents(doc) -> list[tuple[float, float]]:
     """Extents of every root-level 1x1 recording wrapper in *doc*.
 
@@ -1241,10 +1299,11 @@ def _wrapper_extents(doc) -> list[tuple[float, float]]:
     The wrapper's bottom margin is the inter-recording gap, not content,
     so it is subtracted from the extent.
 
-    Background ``<table>``s (header/body grey blocks) are also 1x1
-    root-level tables, but they carry NO bottom margin. Recording
-    wrappers carry ``margin-bottom:25px``. Skip the background tables
-    so the wrapper inventory matches ``html.count(_AVOID_MARKER)``.
+    Background ``<table>``s (header/body grey blocks) and divider mark
+    tables are also 1x1 root-level tables, but their bottom margin is
+    small (4 px / 10 px).  Recording wrappers carry ``margin-bottom:25px``.
+    Skip the other tables so the wrapper inventory matches
+    ``html.count(_AVOID_MARKER)``.
     """
     from PySide6.QtGui import QTextTable
 
@@ -1256,8 +1315,8 @@ def _wrapper_extents(doc) -> list[tuple[float, float]]:
         if frame.rows() != 1 or frame.columns() != 1:
             continue
         margin = float(frame.frameFormat().bottomMargin())
-        if margin < 5.0:
-            continue  # background table, not a recording wrapper
+        if margin < 20.0:
+            continue  # background/divider table, not a recording wrapper
         rect = layout.frameBoundingRect(frame)
         extents.append((float(rect.top()), float(rect.bottom()) - margin))
     return extents
@@ -1283,7 +1342,9 @@ def _measure_layout(
     "taller than a page" and defeat the whole-recording rule.
     """
     try:
-        doc = _make_text_document(html, page_config, page_height)
+        doc = _make_text_document(
+            html, page_config, page_height, keep_markers=True,
+        )
         wrappers = _wrapper_extents(doc)
 
         continuous_html = html.replace(_PAGE_BREAK_MARKER, "")
@@ -1347,11 +1408,34 @@ def _measure_layout(
             else:
                 header_groups.append((line_idx, line_idx))
             group_last_block = i
+
+        # Divider mark blocks: found by the zero-width sentinel; the
+        # following recording wrapper (if the HTML places one directly
+        # after the mark) is resolved from the marker order.
+        marker_items = _marker_items(html)
+        mark_total = sum(1 for kind, _pos, _i in marker_items if kind == "mark")
+        followers: list[int | None] = [None] * mark_total
+        for item_idx, (kind, _pos, index) in enumerate(marker_items):
+            if kind != "mark":
+                continue
+            if item_idx + 1 < len(marker_items):
+                next_kind, _next_pos, next_index = marker_items[item_idx + 1]
+                if next_kind == "wrapper":
+                    followers[index] = next_index
+        mark_blocks: list[tuple[float, float]] = []
+        for text, _fs, top, bottom in blocks:
+            if _DIVIDER_SENTINEL in text:
+                mark_blocks.append((top, bottom))
+        mark_lines: list[tuple[float, float, int | None]] = []
+        for idx, (top, bottom) in enumerate(mark_blocks):
+            follower = followers[idx] if idx < len(followers) else None
+            mark_lines.append((top, bottom, follower))
         return _LayoutMeasure(
             wrappers=wrappers,
             wrapper_heights=wrapper_heights,
             header_lines=header_lines,
             header_groups=header_groups,
+            mark_lines=mark_lines,
         )
     except Exception:
         return None
@@ -1399,6 +1483,36 @@ def _orphaned_header_groups(
     return orphans
 
 
+def _orphaned_mark_blocks(
+    measure: _LayoutMeasure, page_h: float,
+) -> set[int]:
+    """Divider marks stranded at a page bottom before their recording.
+
+    A mark is orphaned when a page boundary falls between the mark's
+    bottom and the top of the recording wrapper that immediately
+    follows it: the mark sits alone at the foot of a page while its
+    recording starts on the next one.  Returns the mark indices to force
+    onto a fresh page together with that wrapper.
+    """
+    orphans: set[int] = set()
+    mark_lines = getattr(measure, "mark_lines", ())
+    wrappers = measure.wrappers
+    for index, (_top, bottom, follower) in enumerate(mark_lines):
+        if follower is None or follower >= len(wrappers):
+            continue
+        next_top = wrappers[follower][0]
+        k = math.ceil(bottom / page_h - _BOUNDARY_EPS)
+        boundary = k * page_h
+        if boundary <= 0:
+            boundary += page_h
+        if (
+            boundary >= bottom - _BOUNDARY_EPS
+            and boundary <= next_top + _BOUNDARY_EPS
+        ):
+            orphans.add(index)
+    return orphans
+
+
 def _prune_stale_breaks(
     html: str,
     page_config: PageConfig,
@@ -1408,6 +1522,7 @@ def _prune_stale_breaks(
     headers_usable: bool,
     wrapper_total: int,
     header_total: int,
+    mark_breaks: set[int] | None = None,
 ) -> tuple[set[int], set[int]]:
     """Return the break sets with stale entries removed.
 
@@ -1415,6 +1530,7 @@ def _prune_stale_breaks(
     straddling wrapper / orphaned header.  An unverifiable probe keeps
     its break — never remove a break that cannot be re-validated.
     """
+    marks = mark_breaks if mark_breaks is not None else set()
     page_h = (
         float(page_height)
         if page_height is not None
@@ -1423,8 +1539,8 @@ def _prune_stale_breaks(
     stale_wrappers: set[int] = set()
     for index in sorted(wrapper_breaks):
         probe = _measure_layout(
-            _apply_pagination(
-                html, wrapper_breaks - {index}, header_breaks,
+            _apply_breaks(
+                html, wrapper_breaks - {index}, header_breaks, marks,
             ),
             page_config,
             page_height,
@@ -1442,10 +1558,11 @@ def _prune_stale_breaks(
     if headers_usable:
         for index in sorted(header_breaks):
             probe = _measure_layout(
-                _apply_pagination(
+                _apply_breaks(
                     html,
                     wrapper_breaks - stale_wrappers,
                     header_breaks - {index},
+                    marks,
                 ),
                 page_config,
                 page_height,
@@ -1460,20 +1577,76 @@ def _prune_stale_breaks(
     )
 
 
+def _prune_stale_marks(
+    html: str,
+    page_config: PageConfig,
+    page_height: float | None,
+    wrapper_breaks: set[int],
+    header_breaks: set[int],
+    mark_breaks: set[int],
+    mark_total: int,
+) -> set[int]:
+    """Return *mark_breaks* with stale mark breaks removed."""
+    if not mark_breaks:
+        return mark_breaks
+    page_h = (
+        float(page_height)
+        if page_height is not None
+        else float(usable_height_px(page_config))
+    )
+    stale: set[int] = set()
+    for index in sorted(mark_breaks):
+        probe = _measure_layout(
+            _apply_breaks(
+                html,
+                wrapper_breaks,
+                header_breaks,
+                mark_breaks - {index},
+            ),
+            page_config,
+            page_height,
+        )
+        mark_lines = getattr(probe, "mark_lines", ())
+        if probe is None or len(mark_lines) != mark_total:
+            continue
+        still_needed = index in _orphaned_mark_blocks(probe, page_h)
+        if not still_needed:
+            # A mark immediately before a straddling wrapper is also
+            # needed: removing its break would force a wrapper break,
+            # which would strand the mark at the foot of the page.
+            follower = mark_lines[index][2]
+            if follower is not None and follower < len(probe.wrappers):
+                top, bottom = probe.wrappers[follower]
+                height = probe.wrapper_heights[follower]
+                if (
+                    height < page_h - _AVOID_MIN_SLACK_PX
+                    and (top % page_h) + height > page_h
+                ):
+                    still_needed = True
+        if not still_needed:
+            stale.add(index)
+    return mark_breaks - stale
+
+
 def _forced_break_items(
     html: str,
     wrapper_breaks: set[int],
     header_breaks: set[int],
+    mark_breaks: set[int] | None = None,
 ) -> list[tuple[str, int, int]]:
     """Applied break markers as ``(kind, index, insert_at)`` in doc order."""
+    marks = mark_breaks if mark_breaks is not None else set()
     items = _marker_items(html)
     applied: list[bool] = []
     forced: list[tuple[str, int, int]] = []
     seen: set[int] = set()
     for i, (kind, pos, index) in enumerate(items):
-        in_set = index in (
-            wrapper_breaks if kind == "wrapper" else header_breaks
-        )
+        if kind == "wrapper":
+            in_set = index in wrapper_breaks
+        elif kind == "mark":
+            in_set = index in marks
+        else:
+            in_set = index in header_breaks
         if i == 0:
             ok = in_set
         else:
@@ -1496,12 +1669,14 @@ def _blank_break_items(
     header_breaks: set[int],
     page_config: PageConfig,
     page_height: float | None,
+    mark_breaks: set[int] | None = None,
 ) -> set[tuple[str, int]]:
     """Break items whose placeholder is alone on its page."""
-    forced = _forced_break_items(html, wrapper_breaks, header_breaks)
+    marks = mark_breaks if mark_breaks is not None else set()
+    forced = _forced_break_items(html, wrapper_breaks, header_breaks, marks)
     if not forced:
         return set()
-    result = _apply_pagination(html, wrapper_breaks, header_breaks)
+    result = _apply_breaks(html, wrapper_breaks, header_breaks, marks)
     doc = _make_text_document(result, page_config, page_height)
     page_h = (
         float(page_height)
@@ -1545,6 +1720,7 @@ def _prune_blank_break_pages(
     wrapper_breaks: set[int],
     header_breaks: set[int],
     blank_pruned: set[tuple[str, int]],
+    mark_breaks: set[int] | None = None,
 ) -> bool:
     """Remove breaks whose placeholder is the only body block on a page.
 
@@ -1552,6 +1728,7 @@ def _prune_blank_break_pages(
     placeholder was; the break is recorded in *blank_pruned* so the
     greedy pass never re-adds it.  Returns True when anything changed.
     """
+    marks = mark_breaks if mark_breaks is not None else set()
     removed = False
     while True:
         blank = _blank_break_items(
@@ -1560,6 +1737,7 @@ def _prune_blank_break_pages(
             header_breaks,
             page_config,
             page_height,
+            marks,
         )
         blank -= blank_pruned
         if not blank:
@@ -1568,6 +1746,8 @@ def _prune_blank_break_pages(
             blank_pruned.add((kind, index))
             if kind == "wrapper":
                 wrapper_breaks.discard(index)
+            elif kind == "mark":
+                marks.discard(index)
             else:
                 header_breaks.discard(index)
         removed = True
@@ -1606,7 +1786,8 @@ def _avoid_straddle_breaks(
     """
     wrapper_total = html.count(_AVOID_MARKER)
     header_total = html.count(_HEADER_MARKER)
-    if wrapper_total == 0 and header_total == 0:
+    mark_total = html.count(_DIVIDER_MARKER)
+    if wrapper_total == 0 and header_total == 0 and mark_total == 0:
         return html
     page_h = (
         float(page_height)
@@ -1615,22 +1796,16 @@ def _avoid_straddle_breaks(
     )
     wrapper_breaks: set[int] = set()
     header_breaks: set[int] = set()
+    mark_breaks: set[int] = set()
     blank_pruned: set[tuple[str, int]] = set()
-    # A header inventory that fails to measure (a whitespace-only
-    # header line Qt drops from the layout) disables ONLY the header
-    # fixes — wrapper breaks keep their strict drift check.
+    # A header/mark inventory that fails to measure (e.g. a whitespace-only
+    # header line Qt drops from the layout) disables ONLY that fix —
+    # wrapper breaks keep their strict drift check.
     headers_usable = True
+    marks_usable = True
     result = html
-    for _ in range(_AVOID_MAX_PASSES):
-        result = _apply_pagination(html, wrapper_breaks, header_breaks)
-        measure = _measure_layout(result, page_config, page_height)
-        if measure is None or len(measure.wrappers) != wrapper_total:
-            # Probe failed or the wrapper inventory drifted: fall back
-            # to plain markup (Qt then paginates as it sees fit).
-            return html
-        if headers_usable and len(measure.header_lines) != header_total:
-            headers_usable = False
-            header_breaks.clear()
+
+    def _new_defects(measure) -> tuple[set[int], set[int], set[int]]:
         new_wrappers = {
             index
             for index, (top, bottom) in enumerate(measure.wrappers)
@@ -1647,7 +1822,61 @@ def _avoid_straddle_breaks(
                 if index not in header_breaks
                 and ("header", index) not in blank_pruned
             }
-        if not new_wrappers and not new_headers:
+        new_marks: set[int] = set()
+        if marks_usable:
+            new_marks = {
+                index
+                for index in _orphaned_mark_blocks(measure, page_h)
+                if index not in mark_breaks
+                and ("mark", index) not in blank_pruned
+            }
+        return new_wrappers, new_headers, new_marks
+
+    def _add_earliest(measure, new_wrappers, new_headers, new_marks) -> None:
+        # Greedy: add only ONE defect per pass.  Adding all straddles at
+        # once lets the cascade accumulate ~100 breaks before pruning can
+        # run (see the 136-wrapper FCA case); adding one break per pass
+        # re-measures the shifted layout first.
+        if new_wrappers:
+            wrapper_breaks.add(
+                min(new_wrappers, key=lambda i: measure.wrappers[i][0])
+            )
+            return
+        header_index = min(new_headers) if new_headers else None
+        mark_index = min(new_marks) if new_marks else None
+        if header_index is not None and mark_index is not None:
+            header_top = measure.header_lines[header_index][0]
+            mark_lines = getattr(measure, "mark_lines", ())
+            mark_top = mark_lines[mark_index][0]
+            if mark_top < header_top:
+                mark_breaks.add(mark_index)
+            else:
+                header_breaks.add(header_index)
+        elif header_index is not None:
+            header_breaks.add(header_index)
+        elif mark_index is not None:
+            mark_breaks.add(mark_index)
+
+    for _ in range(_AVOID_MAX_PASSES):
+        result = _apply_breaks(
+            html, wrapper_breaks, header_breaks, mark_breaks,
+        )
+        measure = _measure_layout(result, page_config, page_height)
+        if measure is None or len(measure.wrappers) != wrapper_total:
+            # Probe failed or the wrapper inventory drifted: fall back
+            # to plain markup (Qt then paginates as it sees fit).
+            return html
+        if headers_usable and len(measure.header_lines) != header_total:
+            headers_usable = False
+            header_breaks.clear()
+        if (
+            marks_usable
+            and len(getattr(measure, "mark_lines", ())) != mark_total
+        ):
+            marks_usable = False
+            mark_breaks.clear()
+        new_wrappers, new_headers, new_marks = _new_defects(measure)
+        if not new_wrappers and not new_headers and not new_marks:
             # Nothing new to force — but a break forced in an EARLIER
             # pass can be redundant under the FINAL break set (a later
             # break shifted its header off the page foot / its wrapper
@@ -1666,10 +1895,25 @@ def _avoid_straddle_breaks(
                 headers_usable,
                 wrapper_total,
                 header_total,
+                mark_breaks,
+            )
+            pruned_marks = (
+                _prune_stale_marks(
+                    html,
+                    page_config,
+                    page_height,
+                    pruned_wrappers,
+                    pruned_headers,
+                    mark_breaks,
+                    mark_total,
+                )
+                if marks_usable
+                else mark_breaks
             )
             if (
                 pruned_wrappers == wrapper_breaks
                 and pruned_headers == header_breaks
+                and pruned_marks == mark_breaks
             ):
                 if _prune_blank_break_pages(
                     html,
@@ -1678,24 +1922,15 @@ def _avoid_straddle_breaks(
                     wrapper_breaks,
                     header_breaks,
                     blank_pruned,
+                    mark_breaks,
                 ):
                     continue
                 return result
             wrapper_breaks = pruned_wrappers
             header_breaks = pruned_headers
+            mark_breaks = pruned_marks
             continue
-        # Greedy: add only the EARLIEST straddle/orphan this pass. Adding
-        # all straddles at once lets the cascade accumulate ~100 breaks
-        # before pruning can run (see the 136-wrapper FCA case); adding
-        # one break per pass re-measures the shifted layout first.
-        if new_wrappers:
-            earliest = min(
-                new_wrappers,
-                key=lambda i: measure.wrappers[i][0],
-            )
-            wrapper_breaks.add(earliest)
-        elif new_headers:
-            header_breaks.add(min(new_headers))
+        _add_earliest(measure, new_wrappers, new_headers, new_marks)
     # The loop exhausted _AVOID_MAX_PASSES.  Prune stale breaks, then
     # re-measure: the prune removed breaks, so the layout used during
     # the loop is stale and a wrapper may straddle again.  The tail
@@ -1710,31 +1945,35 @@ def _avoid_straddle_breaks(
             headers_usable,
             wrapper_total,
             header_total,
+            mark_breaks,
         )
-        result = _apply_pagination(html, wrapper_breaks, header_breaks)
+        if marks_usable:
+            mark_breaks = _prune_stale_marks(
+                html,
+                page_config,
+                page_height,
+                wrapper_breaks,
+                header_breaks,
+                mark_breaks,
+                mark_total,
+            )
+        result = _apply_breaks(
+            html, wrapper_breaks, header_breaks, mark_breaks,
+        )
         measure = _measure_layout(result, page_config, page_height)
         if measure is None or len(measure.wrappers) != wrapper_total:
             return html
         if headers_usable and len(measure.header_lines) != header_total:
             headers_usable = False
             header_breaks.clear()
-        new_wrappers = {
-            index
-            for index, (top, bottom) in enumerate(measure.wrappers)
-            if index not in wrapper_breaks
-            and ("wrapper", index) not in blank_pruned
-            and measure.wrapper_heights[index] < page_h - _AVOID_MIN_SLACK_PX
-            and (top % page_h) + (bottom - top) > page_h
-        }
-        new_headers: set[int] = set()
-        if headers_usable:
-            new_headers = {
-                index
-                for index in _orphaned_header_groups(measure, page_h)
-                if index not in header_breaks
-                and ("header", index) not in blank_pruned
-            }
-        if not new_wrappers and not new_headers:
+        if (
+            marks_usable
+            and len(getattr(measure, "mark_lines", ())) != mark_total
+        ):
+            marks_usable = False
+            mark_breaks.clear()
+        new_wrappers, new_headers, new_marks = _new_defects(measure)
+        if not new_wrappers and not new_headers and not new_marks:
             if _prune_blank_break_pages(
                 html,
                 page_config,
@@ -1742,15 +1981,11 @@ def _avoid_straddle_breaks(
                 wrapper_breaks,
                 header_breaks,
                 blank_pruned,
+                mark_breaks,
             ):
                 continue
             return result
-        if new_wrappers:
-            wrapper_breaks.add(
-                min(new_wrappers, key=lambda i: measure.wrappers[i][0])
-            )
-        elif new_headers:
-            header_breaks.add(min(new_headers))
+        _add_earliest(measure, new_wrappers, new_headers, new_marks)
     _prune_blank_break_pages(
         html,
         page_config,
@@ -1758,8 +1993,55 @@ def _avoid_straddle_breaks(
         wrapper_breaks,
         header_breaks,
         blank_pruned,
+        mark_breaks,
     )
-    return _apply_pagination(html, wrapper_breaks, header_breaks)
+    result = _apply_breaks(html, wrapper_breaks, header_breaks, mark_breaks)
+    # Final verification: the blank prune may have removed a break whose
+    # removal shifted the layout and re-created a straddle.  Re-measure
+    # and greedily repair any straddle that is not the exact blank-causing
+    # break; a blank-pruned break that is still the only fix stays pruned
+    # (a stray straddle is preferred over a blank page) and is logged.
+    for _ in range(_AVOID_POST_PRUNE_PASSES):
+        measure = _measure_layout(result, page_config, page_height)
+        if measure is None or len(measure.wrappers) != wrapper_total:
+            break
+        if headers_usable and len(measure.header_lines) != header_total:
+            headers_usable = False
+            header_breaks.clear()
+        if (
+            marks_usable
+            and len(getattr(measure, "mark_lines", ())) != mark_total
+        ):
+            marks_usable = False
+            mark_breaks.clear()
+        remaining = {
+            index
+            for index, (top, bottom) in enumerate(measure.wrappers)
+            if index not in wrapper_breaks
+            and measure.wrapper_heights[index] < page_h - _AVOID_MIN_SLACK_PX
+            and (top % page_h) + (bottom - top) > page_h
+        }
+        if not remaining:
+            break
+        fixable = remaining - {
+            index for kind, index in blank_pruned if kind == "wrapper"
+        }
+        if fixable:
+            wrapper_breaks.add(
+                min(fixable, key=lambda i: measure.wrappers[i][0])
+            )
+        else:
+            for index in sorted(remaining):
+                _LOG.warning(
+                    "PDF pagination: wrapper %d still straddles a page "
+                    "boundary; its break was pruned to avoid a blank page",
+                    index,
+                )
+            break
+        result = _apply_breaks(
+            html, wrapper_breaks, header_breaks, mark_breaks,
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------

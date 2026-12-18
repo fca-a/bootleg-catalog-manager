@@ -95,6 +95,35 @@ class TestTheme:
             loaded = load_settings()
         assert loaded.theme == theme
 
+    def test_dark_theme_persists_across_reload(
+        self, tmp_path: Path,
+    ) -> None:
+        """Saving dark to disk and reloading keeps it dark."""
+        with patch(
+            "bootleg_catalog.core.settings_service.app_data_dir",
+            return_value=tmp_path,
+        ):
+            save_settings(AppSettings(theme="dark"))
+            loaded = load_settings()
+        assert loaded.theme == "dark"
+
+    def test_dialog_accept_without_touching_theme_keeps_dark_saved(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        """Accepting Settings without changing Theme still saves dark."""
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+
+        with patch(
+            "bootleg_catalog.core.settings_service.app_data_dir",
+            return_value=tmp_path,
+        ):
+            dlg = SettingsDialog(AppSettings(theme="dark"))
+            with patch.object(dlg, "accept"):
+                dlg._on_save()
+            assert dlg.settings.theme == "dark"
+            save_settings(dlg.settings)
+            assert load_settings().theme == "dark"
+
     def test_theme_defaults_and_fallbacks(self) -> None:
         assert AppSettings().theme == "modern"
         assert AppSettings(theme="dark").to_dict()["theme"] == "dark"

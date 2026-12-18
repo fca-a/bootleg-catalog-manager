@@ -183,7 +183,12 @@ class _ExportRecordingFormDialog(QDialog):
         self.trade_status_date_edit = QLineEdit(
             "" if rec.trade_status_date is None else rec.trade_status_date
         )
-        self.trade_status_date_edit
+
+        # Trade Rule — free text (e.g. "1:1", "2:1", ...). Independent of
+        # the Trade Status (always editable).
+        self.trade_rule_edit = QLineEdit(
+            "" if rec.trade_rule is None else rec.trade_rule
+        )
 
         # Master — combo from MASTER_VALUES
         self.master_edit = QComboBox()
@@ -218,6 +223,7 @@ class _ExportRecordingFormDialog(QDialog):
         archival_layout.addRow(
             self.trade_status_date_label, self.trade_status_date_edit,
         )
+        archival_layout.addRow(self.tr("Trade Rule"), self.trade_rule_edit)
         archival_layout.addRow(self.tr("Audio Source"), self.audio_source_edit)
         archival_layout.addRow(self.tr("Video Source"), self.video_source_edit)
         archival_layout.addRow(self.tr("Master"), self.master_edit)
@@ -305,6 +311,7 @@ class _ExportRecordingFormDialog(QDialog):
             quality=self.quality_edit.currentText().strip() or None,
             trade_status=trade_status,
             trade_status_date=trade_status_date,
+            trade_rule=self.trade_rule_edit.text().strip() or None,
             audio_source=self.audio_source_edit.text().strip() or None,
             video_source=self.video_source_edit.text().strip() or None,
             master=self.master_edit.currentText() or "Unknown",

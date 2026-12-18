@@ -295,6 +295,10 @@ ARCHIVAL_FIELDS: dict[str, ArchivalFieldSpec] = {
         name="Trade Status Date", display_name="Trade Status Date",
         resolver=lambda r: r.trade_status_date,
     ),
+    "Trade Rule": ArchivalFieldSpec(
+        name="Trade Rule", display_name="Trade Rule",
+        resolver=lambda r: r.trade_rule,
+    ),
     "Parts": ArchivalFieldSpec(
         name="Parts", display_name="Parts",
         resolver=_resolve_parts,

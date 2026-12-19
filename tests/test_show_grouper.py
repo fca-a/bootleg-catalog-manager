@@ -76,7 +76,8 @@ class TestMultipleShows:
         ]
         groups = group_by_show(recs)
         names = [g.show_name for g in groups]
-        assert names == ["Berlin", "London", "Munich", "Tokyo"]
+        # Appearance order is preserved (no alphabetical sort).
+        assert names == ["Tokyo", "Berlin", "London", "Munich"]
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +193,9 @@ class TestUngrouped:
         ]
         groups = group_by_show(recs)
         names = [g.show_name for g in groups]
-        assert names == ["Alpha", "Zebra", UNGROUPED]
+        # Appearance order (no alphabetical sort, no Ungrouped-last):
+        # None -> Ungrouped, Zebra, Alpha, "" -> Ungrouped.
+        assert names == [UNGROUPED, "Zebra", "Alpha", UNGROUPED]
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +215,7 @@ class TestInsertionOrder:
         assert groups[0].recordings[2].source_path == "/c.mkv"
 
     def test_order_across_groups(self) -> None:
-        """Groups are sorted, but recordings within preserve insertion order."""
+        """Groups follow appearance order; recordings stay in order."""
         recs = [
             _rec("/a.mkv", show="Tokyo"),
             _rec("/b.mkv", show="Berlin"),
@@ -220,15 +223,27 @@ class TestInsertionOrder:
             _rec("/d.mkv", show="Berlin"),
         ]
         groups = group_by_show(recs)
-        berlin = [g for g in groups if g.show_name == "Berlin"][0]
-        tokyo = [g for g in groups if g.show_name == "Tokyo"][0]
-        london = [g for g in groups if g.show_name == "London"][0]
-        # Berlin recordings in insertion order
-        assert berlin.recordings[0].source_path == "/b.mkv"
-        assert berlin.recordings[1].source_path == "/d.mkv"
-        # Tokyo and London each have one
-        assert tokyo.recordings[0].source_path == "/a.mkv"
-        assert london.recordings[0].source_path == "/c.mkv"
+        # Consecutive grouping in appearance order: Tokyo, Berlin,
+        # London, Berlin (the second Berlin run is a separate group).
+        assert [g.show_name for g in groups] == [
+            "Tokyo", "Berlin", "London", "Berlin",
+        ]
+        assert [g.recordings[0].source_path for g in groups] == [
+            "/a.mkv", "/b.mkv", "/c.mkv", "/d.mkv",
+        ]
+
+    def test_consecutive_recordings_grouped_together(self) -> None:
+        """Adjacent same-show recordings share one group, in order."""
+        recs = [
+            _rec("/a.mkv", show="Berlin"),
+            _rec("/b.mkv", show="Berlin"),
+            _rec("/c.mkv", show="Tokyo"),
+        ]
+        groups = group_by_show(recs)
+        assert [g.show_name for g in groups] == ["Berlin", "Tokyo"]
+        assert [r.source_path for r in groups[0].recordings] == [
+            "/a.mkv", "/b.mkv",
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -274,27 +289,17 @@ class TestComplexScenario:
         groups = group_by_show(recs)
         names = [g.show_name for g in groups]
 
-        # Alphabetical, Ungrouped last
-        assert names == ["Berlin 1982", "London 1995", "Tokyo 1990", UNGROUPED]
-
-        # Berlin group: insertion order
-        berlin = [g for g in groups if g.show_name == "Berlin 1982"][0]
-        assert len(berlin.recordings) == 2
-        assert berlin.recordings[0].source_path == "/c.mkv"
-        assert berlin.recordings[1].source_path == "/h.mkv"
-
-        # Tokyo group: insertion order
-        tokyo = [g for g in groups if g.show_name == "Tokyo 1990"][0]
-        assert len(tokyo.recordings) == 2
-        assert tokyo.recordings[0].source_path == "/a.mkv"
-        assert tokyo.recordings[1].source_path == "/d.mkv"
-
-        # Ungrouped: 3 recordings (None, "", "   ")
-        ungrouped = [g for g in groups if g.show_name == UNGROUPED][0]
-        assert len(ungrouped.recordings) == 3
-        assert ungrouped.recordings[0].source_path == "/b.mkv"
-        assert ungrouped.recordings[1].source_path == "/e.mkv"
-        assert ungrouped.recordings[2].source_path == "/g.mkv"
+        # Appearance order with consecutive grouping (no sort): each run
+        # of a repeating show name is its own group.
+        assert names == [
+            "Tokyo 1990", UNGROUPED, "Berlin 1982", "tokyo 1990",
+            UNGROUPED, "London 1995", UNGROUPED, "BERLIN 1982",
+        ]
+        # Groups hold exactly one recording each here, in order.
+        assert [g.recordings[0].source_path for g in groups] == [
+            "/a.mkv", "/b.mkv", "/c.mkv", "/d.mkv",
+            "/e.mkv", "/f.mkv", "/g.mkv", "/h.mkv",
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -316,9 +321,10 @@ class TestImmutability:
         assert [r.show for r in recs] == original_shows
         assert [r.source_path for r in recs] == original_paths
 
-        # Group recordings are the same objects (shallow copy of list)
-        assert groups[0].recordings[0] is recs[1]  # Berlin
-        assert groups[1].recordings[0] is recs[0]  # Munich
+        # Group recordings are the same objects (shallow copy of list),
+        # in appearance order: Munich then Berlin.
+        assert groups[0].recordings[0] is recs[0]  # Munich
+        assert groups[1].recordings[0] is recs[1]  # Berlin
 
     def test_list_input_not_mutated(self) -> None:
         recs = [
@@ -374,7 +380,8 @@ class TestDividerBlocks:
             _rec("/c.mkv", show="Beta"),
         ]
         groups = group_by_show(recs, marks=[_divider(2)])
-        assert [g.show_name for g in groups] == ["Alpha", "Zebra", "Beta"]
+        # Appearance order within each block: [Zebra, Alpha] + [Beta].
+        assert [g.show_name for g in groups] == ["Zebra", "Alpha", "Beta"]
 
 
 class TestSeparateAudioVideo:
@@ -424,3 +431,83 @@ class TestSeparateAudioVideo:
         )
         assert len(groups) == 2
         assert [g.show_name for g in groups] == ["A", "A"]
+
+    def test_separate_audio_video_preserves_order(self) -> None:
+        """Groups follow appearance order, not alphabetical order."""
+        recs = [
+            ExportRecording(source_path="/b1.mkv", show="B", is_audio=False),
+            ExportRecording(source_path="/a1.flac", show="A", is_audio=True),
+            ExportRecording(source_path="/b2.mkv", show="B", is_audio=False),
+        ]
+        groups = group_by_show(recs, separate_audio_video=True)
+        assert [g.show_name for g in groups] == ["B", "A", "B"]
+        assert [r.source_path for g in groups for r in g.recordings] == [
+            "/b1.mkv", "/a1.flac", "/b2.mkv",
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Appearance order (no alphabetical sort)
+# ---------------------------------------------------------------------------
+
+class TestRecordingsOrder:
+    def test_preview_order_follows_recordings_order(self) -> None:
+        """[B, A, B] keeps that order; the header repeats."""
+        recs = [
+            _rec("/b1.mkv", show="B"),
+            _rec("/a1.mkv", show="A"),
+            _rec("/b2.mkv", show="B"),
+        ]
+        groups = group_by_show(recs)
+        assert [g.show_name for g in groups] == ["B", "A", "B"]
+        assert [r.source_path for g in groups for r in g.recordings] == [
+            "/b1.mkv", "/a1.mkv", "/b2.mkv",
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Session/service integration: list order drives document order
+# ---------------------------------------------------------------------------
+
+class TestServiceLevelOrder:
+    def test_move_recording_changes_document_order(self) -> None:
+        """ExportSession.move_recording reorders the built document."""
+        from bootleg_catalog.core.export_session_service import (
+            ExportSessionService,
+        )
+        from bootleg_catalog.models.layout_model import (
+            LayoutElement,
+            LayoutLine,
+            LayoutModel,
+        )
+
+        layout = LayoutModel(
+            name="Layout",
+            show_header=[
+                LayoutLine(elements=[
+                    LayoutElement(kind="field", content="Show", field_type=None),
+                ]),
+            ],
+            video_body=[
+                LayoutLine(elements=[
+                    LayoutElement(
+                        kind="field", content="Duration", field_type=None,
+                    ),
+                ]),
+            ],
+        )
+        service = ExportSessionService(layout)
+        service.session.add_recording(_rec("C:/a.mkv", show="Alpha"))
+        service.session.add_recording(_rec("C:/b.mkv", show="Bravo"))
+
+        doc = service.build_document()
+        assert [s.show_name for s in doc.show_sections] == ["Alpha", "Bravo"]
+
+        service.session.move_recording(0, 1)
+        doc = service.build_document()
+        assert [s.show_name for s in doc.show_sections] == ["Bravo", "Alpha"]
+        assert [
+            rr.recording.source_path
+            for s in doc.show_sections
+            for rr in s.recordings
+        ] == ["C:/b.mkv", "C:/a.mkv"]

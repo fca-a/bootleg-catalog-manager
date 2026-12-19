@@ -17,7 +17,6 @@ Rules:
 
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import dataclass
 
 from bootleg_catalog.core.export_session import SessionMark
@@ -115,24 +114,35 @@ def _group_block(
     recordings: list[ExportRecording],
     separate_audio_video: bool,
 ) -> list[ShowGroup]:
-    """Group ONE block by show (and, optionally, audio/video kind)."""
-    buckets: dict[tuple[str, bool | None], list[ExportRecording]] = defaultdict(list)
-    key_to_name: dict[tuple[str, bool | None], str] = {}
+    """Group ONE block into consecutive runs, in recordings order.
+
+    A new group starts whenever the grouping key changes as the block is
+    walked in order (``consecutive grouping``), so the header repeats
+    each time the show changes and the group order matches the
+    recordings-list order.  No sorting is performed.
+    """
+    groups: list[ShowGroup] = []
+    last_key: tuple[str, bool | None] | None = None
+    current_name = UNGROUPED
+    current_recs: list[ExportRecording] = []
 
     for rec in recordings:
         normalised = _normalise_show(rec.show)
         key = (normalised.lower(), rec.is_audio if separate_audio_video else None)
-        buckets[key].append(rec)
-        if key not in key_to_name:
-            key_to_name[key] = normalised
+        if key != last_key and current_recs:
+            groups.append(
+                ShowGroup(show_name=current_name, recordings=current_recs)
+            )
+            current_recs = []
+        if not current_recs:
+            current_name = normalised
+        current_recs.append(rec)
+        last_key = key
 
-    groups: list[ShowGroup] = [
-        ShowGroup(show_name=key_to_name[key], recordings=list(recs))
-        for key, recs in buckets.items()
-    ]
-    # Sort: case-insensitive alphabetical, Ungrouped last.
-    groups.sort(
-        key=lambda g: (g.show_name.lower() == UNGROUPED.lower(), g.show_name.lower())
-    )
+    if current_recs:
+        groups.append(
+            ShowGroup(show_name=current_name, recordings=current_recs)
+        )
     return groups
+
 

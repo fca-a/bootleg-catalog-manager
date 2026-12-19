@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QModelIndex, QThread, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -48,7 +48,7 @@ from bootleg_catalog.core.layout_pdf_exporter import export_layout_pdf
 from bootleg_catalog.core.layout_docx_exporter import export_layout_docx
 from bootleg_catalog.core.layout_xlsx_exporter import LayoutXLSXExportError, export_layout_xlsx
 from bootleg_catalog.core.multi_part import aggregate_parts, apply_resolutions
-from bootleg_catalog.core.recent_sessions import RecentSessions
+from bootleg_catalog.core.recent_sessions import RecentSessions, RecentSessionsError
 from bootleg_catalog.core.rip_scanner import (
     RipScanError,
     RipScanResult,
@@ -90,7 +90,7 @@ from bootleg_catalog.ui.dir_memory import (
     last_dir,
     remember_dir,
 )
-from bootleg_catalog.ui.theme import apply_theme, current_theme
+from bootleg_catalog.ui.theme import apply_theme
 from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
 from bootleg_catalog.ui.widgets.flow_layout import FlowLayout
 from bootleg_catalog.core.export_session import SessionMark
@@ -380,13 +380,22 @@ class ExportPreviewWindow(QMainWindow):
         self._table.doubleClicked.connect(self._on_row_double_clicked)
         layout.addWidget(self._table)
 
-        # Delete/Backspace remove the selected rows. The slot
-        # itself guards on table focus, so these are inert while the
-        # user is editing text elsewhere.
-        self._delete_shortcut = QShortcut(QKeySequence.StandardKey.Delete, self)
+        # Delete/Backspace remove the selected rows. Bind them to the
+        # table with WidgetWithChildrenShortcut so they only fire while
+        # the table (or a child of it) has focus — text fields elsewhere
+        # keep their own Delete/Backspace and undo/cut handling.
+        self._delete_shortcut = QShortcut(
+            QKeySequence.StandardKey.Delete, self._table,
+        )
+        self._delete_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
         self._delete_shortcut.activated.connect(self._on_remove_selected)
         self._backspace_shortcut = QShortcut(
-            QKeySequence(Qt.Key.Key_Backspace), self,
+            QKeySequence(Qt.Key.Key_Backspace), self._table,
+        )
+        self._backspace_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
         )
         self._backspace_shortcut.activated.connect(self._on_remove_selected)
 
@@ -401,6 +410,7 @@ class ExportPreviewWindow(QMainWindow):
         self.setCentralWidget(central)
 
         self._build_menus()
+        self._install_shortcuts()
 
         # Initial refresh (also sets the window title)
         self._refresh()
@@ -415,6 +425,12 @@ class ExportPreviewWindow(QMainWindow):
         file_menu.addAction(
             self._action(self.tr("Open\u2026"), self._on_open, QKeySequence.StandardKey.Open),
         )
+        self._recent_menu = file_menu.addMenu(self.tr("Open Recent"))
+        self._recent_menu.setObjectName("openRecentMenu")
+        # Rebuild lazily so the list is always current without every
+        # save/open path having to remember to repopulate it.
+        self._recent_menu.aboutToShow.connect(self._populate_recent_menu)
+        self._populate_recent_menu()
         file_menu.addAction(
             self._action(self.tr("Save"), self._on_save, QKeySequence.StandardKey.Save),
         )
@@ -431,28 +447,6 @@ class ExportPreviewWindow(QMainWindow):
             self._action(self.tr("Exit"), self.close, QKeySequence.StandardKey.Quit),
         )
 
-        view_menu = self.menuBar().addMenu(self.tr("View"))
-        self._theme_menu = view_menu.addMenu(self.tr("Theme"))
-        self._theme_menu.setObjectName("themeMenu")
-        self._theme_group = QActionGroup(self)
-        self._theme_group.setExclusive(True)
-        self._theme_actions: dict[str, QAction] = {}
-        for name, label in (
-            ("white", self.tr("White")),
-            ("modern", self.tr("Modern")),
-            ("dark", self.tr("Dark")),
-        ):
-            action = QAction(label, self)
-            action.setCheckable(True)
-            action.setData(name)
-            action.triggered.connect(
-                lambda _checked=False, theme=name: self._on_theme_selected(theme),
-            )
-            self._theme_group.addAction(action)
-            self._theme_menu.addAction(action)
-            self._theme_actions[name] = action
-        self._sync_theme_actions(current_theme(QApplication.instance()))
-
         help_menu = self.menuBar().addMenu(self.tr("Help"))
         help_menu.addAction(self._action(self.tr("About"), self._on_about))
         help_menu.addAction(
@@ -467,6 +461,97 @@ class ExportPreviewWindow(QMainWindow):
         if shortcut is not None:
             action.setShortcut(shortcut)
         return action
+
+    # -- Keyboard shortcuts -------------------------------------------------
+
+    def _install_shortcuts(self) -> None:
+        """Register the window-level keyboard shortcuts.
+
+        Strings (not StandardKey enums) are used so Qt maps Ctrl to Cmd
+        on macOS automatically.  Everything lives on ``self`` with the
+        default WindowShortcut context except the table's Delete /
+        Backspace, which are scoped to the table so text editors keep
+        their own key handling (undo, cut, Backspace).
+        """
+        self._shortcuts: dict[str, QShortcut] = {}
+
+        bindings = [
+            ("settings", "Ctrl+,", self._on_settings),
+            ("add_video", "Ctrl+Shift+V", self._on_add_video_recording),
+            ("add_audio", "Ctrl+Shift+A", self._on_add_audio_recording),
+            ("add_divider", "Ctrl+Shift+D", self._on_add_divider),
+            ("move_up", "Alt+Up", lambda: self._move_selected_mark(-1)),
+            ("move_down", "Alt+Down", lambda: self._move_selected_mark(1)),
+            ("theme_white", "Ctrl+1", lambda: self._on_theme_shortcut("white")),
+            ("theme_modern", "Ctrl+2", lambda: self._on_theme_shortcut("modern")),
+            ("theme_dark", "Ctrl+3", lambda: self._on_theme_shortcut("dark")),
+        ]
+        for name, key, slot in bindings:
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(slot)
+            self._shortcuts[name] = shortcut
+
+    def _on_theme_shortcut(self, theme: str) -> None:
+        """Apply and persist a theme chosen by Ctrl+1/2/3.
+
+        Settings are re-read first so an unrelated field is never
+        clobbered by the shortcut.
+        """
+        settings = load_settings()
+        settings.theme = theme
+        save_settings(settings)
+        apply_theme(QApplication.instance(), theme)
+
+    # -- Recent sessions ----------------------------------------------------
+
+    def _populate_recent_menu(self) -> None:
+        """Rebuild File ▸ Open Recent from the persisted recents list."""
+        menu = self._recent_menu
+        menu.clear()
+        try:
+            # Cap defensively: RecentSessions already trims to its own
+            # MAX_ENTRIES, but a hand-edited file could exceed it.
+            entries = RecentSessions().list()[:10]
+        except RecentSessionsError:
+            entries = []
+
+        if not entries:
+            placeholder = menu.addAction(
+                self.tr("No recent sessions")
+            )
+            placeholder.setEnabled(False)
+            return
+
+        for entry in entries:
+            action = menu.addAction(entry.display_name)
+            # The display name alone is ambiguous; the tooltip carries
+            # the full path so the user can tell same-named sessions apart.
+            action.setToolTip(entry.path)
+            action.setStatusTip(entry.path)
+            action.triggered.connect(
+                lambda _checked=False, path=entry.path: self._on_open_recent(path),
+            )
+
+        menu.addSeparator()
+        clear_action = menu.addAction(self.tr("Clear Recent List"))
+        clear_action.setObjectName("clearRecentListAction")
+        clear_action.triggered.connect(self._on_clear_recent)
+
+    def _on_open_recent(self, path: str) -> None:
+        """Open a session picked from File ▸ Open Recent."""
+        if not self._confirm_discard():
+            return
+        self._open_session_path(path)
+        self._populate_recent_menu()
+
+    def _on_clear_recent(self) -> None:
+        """Forget every recent session (the files themselves are kept)."""
+        try:
+            RecentSessions().clear()
+        except RecentSessionsError as exc:
+            QMessageBox.warning(self, self.tr("Clear Recent List"), str(exc))
+            return
+        self._populate_recent_menu()
 
     # -- Title / dirty state ------------------------------------------------
 
@@ -562,6 +647,7 @@ class ExportPreviewWindow(QMainWindow):
             return
         self._update_title()
         RecentSessions().add(self._service.display_name, self._current_path)
+        self._populate_recent_menu()
 
     def _on_save_as(self) -> None:
         """Prompt for a destination and save the session there."""
@@ -628,6 +714,7 @@ class ExportPreviewWindow(QMainWindow):
         self._current_path = Path(path)
         self._update_title()
         RecentSessions().add(self._service.display_name, self._current_path)
+        self._populate_recent_menu()
 
     def _on_open(self) -> None:
         """Open an existing .bootleg session file."""
@@ -640,14 +727,23 @@ class ExportPreviewWindow(QMainWindow):
         if not path:
             return
         remember_dir(OPEN_SESSION, path)
+        self._open_session_path(path)
+
+    def _open_session_path(self, path: str | Path) -> bool:
+        """Load *path* as the current session; ``True`` on success.
+
+        Shared by File ▸ Open and File ▸ Open Recent.  Errors are
+        reported but never raised.
+        """
         try:
-            self._service.load(path)
+            self._service.load(str(path))
         except (SessionStoreError, ExportSessionServiceError) as exc:
             QMessageBox.warning(self, self.tr("Open Error"), str(exc))
-            return
+            return False
         self._current_path = Path(path)
         self._refresh()
         RecentSessions().add(self._service.display_name, self._current_path)
+        return True
 
     def _on_new(self) -> None:
         """Replace the session with a blank one (fresh default layout)."""
@@ -711,32 +807,13 @@ class ExportPreviewWindow(QMainWindow):
 
         The running service keeps its current ffprobe_path — only new
         probes pick up a changed value.  A changed theme is applied
-        immediately, mirroring the View -> Theme menu.
+        immediately.
         """
         settings = load_settings()
         dialog = SettingsDialog(settings, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             save_settings(dialog.settings)
             apply_theme(QApplication.instance(), dialog.settings.theme)
-            self._sync_theme_actions(dialog.settings.theme)
-
-    def _sync_theme_actions(self, theme: str) -> None:
-        """Check the View -> Theme action matching *theme*."""
-        action = self._theme_actions.get(theme)
-        if action is not None:
-            action.setChecked(True)
-
-    def _on_theme_selected(self, theme: str) -> None:
-        """Persist and apply a View -> Theme choice immediately.
-
-        Settings are re-read on every selection so the menu never
-        overwrites unrelated fields saved by the Settings dialog.
-        """
-        settings = load_settings()
-        settings.theme = theme
-        save_settings(settings)
-        apply_theme(QApplication.instance(), theme)
-        self._sync_theme_actions(theme)
 
     @staticmethod
     def _sanitize_display_name(name: str) -> str:

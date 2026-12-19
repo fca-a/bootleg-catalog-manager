@@ -156,8 +156,6 @@ class TestArchivalFieldsValid:
     """[Show], [Location], [Type], etc. resolve correctly."""
 
     @pytest.mark.parametrize("field_name,expected", [
-        ("Title", "Munich 1997"),
-        ("Year", "1997"),
         ("Date", "1997-03-15"),
         ("Venue", "Olympiahalle"),
         ("Location", "Munich"),
@@ -166,7 +164,6 @@ class TestArchivalFieldsValid:
         ("Show", "Munich '97"),
         ("Source", "Audience"),
         ("Type", "Housecam"),
-        ("Generation", "1st gen"),
         ("Quality", "Excellent"),
         ("Audio Source", "Soundboard"),
         ("Video Source", "Camera"),

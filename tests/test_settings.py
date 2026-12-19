@@ -780,3 +780,150 @@ class TestSuggestionSections:
         assert dlg.settings.source_suggestions == ["OnlySource"]
 
 
+
+# ---------------------------------------------------------------------------
+# Trade Status suggestions + Remove enablement (options review)
+# ---------------------------------------------------------------------------
+
+class TestTradeStatusSuggestionsEditor:
+    def test_shows_existing_trade_status_suggestions(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings(trade_status_suggestions=["NFT", "NFTF"]))
+        assert [
+            dlg._trade_status_list.item(i).text()
+            for i in range(dlg._trade_status_list.count())
+        ] == ["NFT", "NFTF"]
+
+    def test_add_trade_status_suggestion_round_trip(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings(trade_status_suggestions=["NFT"]))
+        dlg._trade_status_edit.setText("Trade")
+        dlg._add_suggestion(dlg._trade_status_list, dlg._trade_status_edit)
+        with patch.object(dlg, "accept"):
+            dlg._on_save()
+        assert dlg.settings.trade_status_suggestions == ["NFT", "Trade"]
+
+    def test_remove_trade_status_suggestion_round_trip(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings(trade_status_suggestions=["NFT", "NFTF"]))
+        dlg._trade_status_list.setCurrentRow(0)
+        dlg._remove_suggestion(dlg._trade_status_list)
+        with patch.object(dlg, "accept"):
+            dlg._on_save()
+        assert dlg.settings.trade_status_suggestions == ["NFTF"]
+
+
+class TestSuggestionRemoveEnablement:
+    def test_remove_disabled_without_selection(self, qt_app) -> None:
+        from PySide6.QtWidgets import QPushButton
+
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings(type_suggestions=["A", "B"]))
+        removes = dlg.findChildren(QPushButton, "removeSuggestionButton")
+        # Type, Source, Quality, Trade Status, Custom fields.
+        assert len(removes) == 5
+        assert all(b.isEnabled() is False for b in removes)
+
+    def test_remove_enabled_after_selection(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+
+        dlg = SettingsDialog(
+            AppSettings(type_suggestions=["A", "B"], trade_status_suggestions=["X"]),
+        )
+        type_remove = dlg._remove_buttons[dlg._type_list]
+        trade_remove = dlg._remove_buttons[dlg._trade_status_list]
+
+        dlg._type_list.setCurrentRow(0)
+        assert type_remove.isEnabled() is True
+        assert trade_remove.isEnabled() is False
+
+        dlg._trade_status_list.setCurrentRow(0)
+        assert trade_remove.isEnabled() is True
+
+
+class TestSettingsGrouping:
+    def test_groups_in_order(self, qt_app) -> None:
+        from PySide6.QtWidgets import QGroupBox
+
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+        dlg = SettingsDialog(AppSettings())
+        titles = [box.title() for box in dlg.findChildren(QGroupBox)]
+        assert titles[:3] == ["General", "Paths", "Trade"]
+        assert titles[3].startswith("Suggestion lists")
+
+
+# ---------------------------------------------------------------------------
+# User-defined custom fields (AppSettings.custom_fields)
+# ---------------------------------------------------------------------------
+
+class TestCustomFieldsSettings:
+    def test_default_is_empty(self) -> None:
+        assert AppSettings().custom_fields == []
+
+    def test_round_trip_preserves_order(self) -> None:
+        original = AppSettings(custom_fields=["Rating", "Condition"])
+        restored = AppSettings.from_dict(original.to_dict())
+        assert restored.custom_fields == ["Rating", "Condition"]
+
+    def test_missing_key_loads_empty(self) -> None:
+        data = AppSettings().to_dict()
+        del data["custom_fields"]
+        assert AppSettings.from_dict(data).custom_fields == []
+
+    def test_malformed_value_loads_empty(self) -> None:
+        data = AppSettings().to_dict()
+        data["custom_fields"] = "Rating"
+        assert AppSettings.from_dict(data).custom_fields == []
+
+    def test_blank_and_duplicate_names_dropped(self) -> None:
+        data = AppSettings().to_dict()
+        data["custom_fields"] = ["Rating", "  ", "Rating", "Condition", 7]
+        assert AppSettings.from_dict(data).custom_fields == [
+            "Rating", "Condition",
+        ]
+
+    def test_equality_compares_custom_fields(self) -> None:
+        a = AppSettings(custom_fields=["Rating"])
+        b = AppSettings(custom_fields=["Rating"])
+        c = AppSettings(custom_fields=["Condition"])
+        assert a == b
+        assert a != c
+
+    def test_settings_dialog_round_trip(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+
+        dlg = SettingsDialog(AppSettings(custom_fields=["Rating"]))
+        dlg._custom_edit.setText("Condition")
+        dlg._add_suggestion(
+            dlg._custom_list, dlg._custom_edit, reject_duplicates=True,
+        )
+        with patch.object(dlg, "accept"):
+            dlg._on_save()
+        assert dlg.settings.custom_fields == ["Rating", "Condition"]
+
+    def test_settings_dialog_removes_field(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+
+        dlg = SettingsDialog(AppSettings(custom_fields=["Rating", "Condition"]))
+        dlg._custom_list.setCurrentRow(0)
+        dlg._remove_suggestion(dlg._custom_list)
+        with patch.object(dlg, "accept"):
+            dlg._on_save()
+        assert dlg.settings.custom_fields == ["Condition"]
+
+    def test_settings_dialog_ignores_empty_and_duplicate(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+
+        dlg = SettingsDialog(AppSettings(custom_fields=["Rating"]))
+        # Empty name ignored.
+        dlg._custom_edit.setText("   ")
+        dlg._add_suggestion(
+            dlg._custom_list, dlg._custom_edit, reject_duplicates=True,
+        )
+        assert dlg._custom_list.count() == 1
+        # Duplicate ignored.
+        dlg._custom_edit.setText("Rating")
+        dlg._add_suggestion(
+            dlg._custom_list, dlg._custom_edit, reject_duplicates=True,
+        )
+        assert dlg._custom_list.count() == 1

@@ -227,14 +227,6 @@ TECHNICAL_FIELDS: dict[str, TechnicalFieldSpec] = {
 
 # Archival fields — free-text, resolved from ExportRecording.
 ARCHIVAL_FIELDS: dict[str, ArchivalFieldSpec] = {
-    "Title": ArchivalFieldSpec(
-        name="Title", display_name="Title",
-        resolver=lambda r: r.title,
-    ),
-    "Year": ArchivalFieldSpec(
-        name="Year", display_name="Year",
-        resolver=lambda r: str(r.year) if r.year is not None else None,
-    ),
     "Date": ArchivalFieldSpec(
         name="Date", display_name="Date",
         resolver=lambda r: r.date,
@@ -263,10 +255,6 @@ ARCHIVAL_FIELDS: dict[str, ArchivalFieldSpec] = {
         name="Cast", display_name="Cast",
         resolver=lambda r: r.cast,
     ),
-    "Generation": ArchivalFieldSpec(
-        name="Generation", display_name="Generation",
-        resolver=lambda r: r.generation,
-    ),
     "Audio Source": ArchivalFieldSpec(
         name="Audio Source", display_name="Audio Source",
         resolver=lambda r: r.audio_source,
@@ -291,8 +279,8 @@ ARCHIVAL_FIELDS: dict[str, ArchivalFieldSpec] = {
         name="Trade Status", display_name="Trade Status",
         resolver=_resolve_trade_status,
     ),
-    "Trade Status Date": ArchivalFieldSpec(
-        name="Trade Status Date", display_name="Trade Status Date",
+    "NFT Date": ArchivalFieldSpec(
+        name="NFT Date", display_name="NFT Date",
         resolver=lambda r: r.trade_status_date,
     ),
     "Trade Rule": ArchivalFieldSpec(
@@ -368,3 +356,73 @@ def is_suggestion(name: str) -> bool:
 def all_field_names() -> list[str]:
     """Return all registered field names in definition order."""
     return list(ALL_FIELDS.keys())
+
+
+# ---------------------------------------------------------------------------
+# User-defined (custom) archival fields
+# ---------------------------------------------------------------------------
+
+def custom_field_specs(
+    names: list[str] | None = None,
+) -> dict[str, ArchivalFieldSpec]:
+    """Return an archival spec per user-defined field name.
+
+    The names come from :attr:`AppSettings.custom_fields`; pass them in
+    explicitly (tests, callers with settings in hand) or let this read
+    the current settings.  Names already taken by a built-in field are
+    skipped so a custom "Show" can never shadow the real one, and blank
+    or repeated names are ignored.
+
+    The returned specs resolve from
+    :attr:`ExportRecording.custom_fields`, so ``[Rating]`` picks up
+    ``recording.custom_fields["Rating"]``.
+    """
+    if names is None:
+        # Imported lazily: settings_service imports nothing from here,
+        # but keeping the dependency one-way avoids an import cycle at
+        # module load time.
+        from bootleg_catalog.core.settings_service import load_settings
+
+        try:
+            names = list(load_settings().custom_fields)
+        except Exception:  # pragma: no cover - defensive: unreadable settings
+            names = []
+
+    specs: dict[str, ArchivalFieldSpec] = {}
+    for raw_name in names:
+        if not isinstance(raw_name, str):
+            continue
+        name = raw_name.strip()
+        if not name or name in ALL_FIELDS or name in specs:
+            continue
+        specs[name] = ArchivalFieldSpec(
+            name=name,
+            display_name=name,
+            resolver=lambda r, name=name: r.custom_fields.get(name),
+        )
+    return specs
+
+
+def all_field_specs(
+    custom_names: list[str] | None = None,
+) -> dict[str, FieldSpec]:
+    """Return the static registry merged with the user-defined fields.
+
+    Custom entries come last so the static fields keep their
+    definition order in the palette.  Pass *custom_names* to avoid a
+    settings read; omit it to use the current settings.
+    """
+    merged: dict[str, FieldSpec] = dict(ALL_FIELDS)
+    merged.update(custom_field_specs(custom_names))
+    return merged
+
+
+def get_field_spec_with_custom(
+    name: str,
+    custom_names: list[str] | None = None,
+) -> FieldSpec | None:
+    """Look up *name* in the static registry, then in the custom fields."""
+    spec = ALL_FIELDS.get(name)
+    if spec is not None:
+        return spec
+    return custom_field_specs(custom_names).get(name)

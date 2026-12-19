@@ -246,7 +246,7 @@ class HeaderFooterDialog(QDialog):
         logo_widths: dict[str, QDoubleSpinBox] = {}
         for row, side in enumerate(_SLOT_SIDES, start=1):
             cap = side.capitalize()
-            grid.addWidget(QLabel(f"{cap}:", group), row, 0)
+            grid.addWidget(QLabel(self.tr(cap) + ":", group), row, 0)
 
             kind = QComboBox(group)
             kind.setObjectName(f"{prefix}{cap}Kind")
@@ -284,7 +284,7 @@ class HeaderFooterDialog(QDialog):
             color_button.setObjectName(f"{prefix}{cap}ColorButton")
             color_button.setFixedSize(28, 22)
             color_button.setToolTip(
-                self.tr("Text colour: left-click to pick, right-click to reset")
+                self.tr("Click to choose a color, right-click to clear")
             )
             grid.addWidget(color_button, row, 5)
 

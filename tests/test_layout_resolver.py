@@ -104,12 +104,12 @@ class TestShowHeaderArchivalResolution:
                 _line(
                     _field("Show", FieldType.ARCHIVAL),
                     _text(" — "),
-                    _field("Year", FieldType.ARCHIVAL),
+                    _field("Cast", FieldType.ARCHIVAL),
                 ),
             ],
-            video_body=[_line(_field("Title", FieldType.ARCHIVAL))],
+            video_body=[_line(_field("Venue", FieldType.ARCHIVAL))],
         )
-        rec = _rec("/a.mkv", show="Alegría", year=2010, title="Encore")
+        rec = _rec("/a.mkv", show="Alegría", cast="Encore", venue="Carnegie")
 
         doc = LayoutResolver().resolve(layout, group_by_show([rec]))
 
@@ -118,14 +118,14 @@ class TestShowHeaderArchivalResolution:
             el.text for line in section.header_lines for el in line.elements
         ]
         assert "Alegría" in texts
-        assert "2010" in texts
+        assert "Encore" in texts
         # Body still resolves alongside the header.
         body_texts = [
             el.text
             for line in section.recordings[0].lines
             for el in line.elements
         ]
-        assert "Encore" in body_texts
+        assert "Carnegie" in body_texts
         assert doc.errors == []
 
 
@@ -158,11 +158,11 @@ class TestMultipleRecordingsPerShow:
         layout = LayoutModel(
             name="L",
             show_header=[],
-            video_body=[_line(_field("Title", FieldType.ARCHIVAL))],
+            video_body=[_line(_field("Show", FieldType.ARCHIVAL))],
         )
-        r1 = _rec("/a.mkv", title="First")
-        r2 = _rec("/b.mkv", title="Second")
-        r3 = _rec("/c.mkv", title="Third")
+        r1 = _rec("/a.mkv", show="First")
+        r2 = _rec("/b.mkv", show="Second")
+        r3 = _rec("/c.mkv", show="Third")
         groups = [ShowGroup(show_name="Show", recordings=[r1, r2, r3])]
         doc = resolver.resolve(layout, groups)
 
@@ -301,13 +301,13 @@ class TestVideoBody:
             show_header=[],
             video_body=[
                 _line(
-                    _field("Title", FieldType.ARCHIVAL),
+                    _field("Show", FieldType.ARCHIVAL),
                     _text(" — "),
                     _field("Duration", FieldType.TECHNICAL),
                 ),
             ],
         )
-        rec = _rec("/a.mkv", title="My Bootleg", duration=4500.0)
+        rec = _rec("/a.mkv", show="My Bootleg", duration=4500.0)
         groups = [ShowGroup(show_name="S", recordings=[rec])]
         doc = resolver.resolve(layout, groups)
 
@@ -828,3 +828,38 @@ class TestIndependence:
         source = open(mod.__file__, encoding="utf-8").read()
         assert "PySide6" not in source
         assert "QtWidgets" not in source
+
+
+class TestCustomFieldTokenResolution:
+    """[Rating] tokens resolve once the name is registered as a custom field."""
+
+    def test_custom_token_resolves_through_pipeline(self) -> None:
+        from unittest.mock import patch
+
+        from bootleg_catalog.core.field_registry import (
+            ArchivalFieldSpec,
+            ALL_FIELDS,
+        )
+
+        spec = ArchivalFieldSpec(
+            name="Rating",
+            display_name="Rating",
+            resolver=lambda r: r.custom_fields.get("Rating"),
+        )
+        layout = LayoutModel(
+            name="L",
+            show_header=[],
+            video_body=[_line(_field("Rating", FieldType.ARCHIVAL))],
+        )
+        rec = _rec("/a.mkv", custom_fields={"Rating": "A+"})
+        groups = [ShowGroup(show_name="S", recordings=[rec])]
+
+        ALL_FIELDS["Rating"] = spec
+        try:
+            doc = LayoutResolver().resolve(layout, groups)
+        finally:
+            del ALL_FIELDS["Rating"]
+
+        elements = doc.show_sections[0].recordings[0].lines[0].elements
+        assert elements[0].text == "A+"
+        assert doc.errors == []

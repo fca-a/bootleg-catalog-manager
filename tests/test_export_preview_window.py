@@ -2957,26 +2957,28 @@ class TestMenuStructure:
             for action in win.menuBar().actions()
             if action.menu() is not None
         }
-        assert list(menus) == ["File", "View", "Help"]
+        assert list(menus) == ["File", "Help"]
         file_texts = [
             a.text() for a in menus["File"].actions() if not a.isSeparator()
         ]
         assert file_texts == [
-            "New", "Open\u2026", "Save", "Save As\u2026", "Settings\u2026", "Exit",
+            "New", "Open\u2026", "Open Recent", "Save", "Save As\u2026",
+            "Settings\u2026", "Exit",
         ]
-        view_texts = [
-            a.text() for a in menus["View"].actions() if not a.isSeparator()
-        ]
-        assert view_texts == ["Theme"]
-        theme_menu = menus["View"].actions()[0].menu()
-        assert theme_menu is not None
-        theme_actions = theme_menu.actions()
-        assert [a.text() for a in theme_actions] == ["White", "Modern", "Dark"]
-        assert all(a.isCheckable() for a in theme_actions)
         help_texts = [
             a.text() for a in menus["Help"].actions() if not a.isSeparator()
         ]
         assert help_texts == ["About", "Generate Debug Report"]
+
+    def test_no_view_menu(self, qt_app) -> None:
+        """The duplicate View → Theme surface was removed."""
+        win = ExportPreviewWindow(_make_service())
+        menu_titles = [
+            action.text()
+            for action in win.menuBar().actions()
+            if action.menu() is not None
+        ]
+        assert "View" not in menu_titles
 
 
 class TestSettingsMenu:
@@ -3449,7 +3451,7 @@ class TestRecordingTableModel:
     def test_row_payload_via_userrole(self, qt_app) -> None:
         """UserRole on any column returns the row's ExportRecording."""
         service = _make_service()
-        rec = _make_recording(source_path="C:/media/show.mkv", title="Titulo")
+        rec = _make_recording(source_path="C:/media/show.mkv", date="1997-03-15")
         service.session.add_recording(rec)
         win = ExportPreviewWindow(service)
         model = win._table_model
@@ -3457,7 +3459,7 @@ class TestRecordingTableModel:
             payload = model.data(model.index(0, column), Qt.ItemDataRole.UserRole)
             assert payload is rec
         assert model.data(model.index(0, 0), Qt.ItemDataRole.DisplayRole) == "show.mkv"
-        assert model.data(model.index(0, 2), Qt.ItemDataRole.DisplayRole) == "Titulo"
+        assert model.data(model.index(0, 2), Qt.ItemDataRole.DisplayRole) == "1997-03-15"
 
     def test_status_column_ok_and_error(self, qt_app) -> None:
         """Status shows OK without a probe_error and Error with one."""
@@ -4935,31 +4937,26 @@ class TestGenerateDebugReport:
 # ---------------------------------------------------------------------------
 
 
-class TestThemeMenu:
-    def _theme_menu(self, win: ExportPreviewWindow):
-        view_menu = next(
-            action.menu()
-            for action in win.menuBar().actions()
-            if action.menu() is not None and action.text() == "View"
-        )
-        theme_menu = next(
-            a.menu() for a in view_menu.actions() if a.text() == "Theme"
-        )
-        return theme_menu
+class TestThemeViaSettings:
+    """Theme is chosen in Settings → General and applied on accept."""
 
-    def _action(self, win: ExportPreviewWindow, label: str):
-        theme_menu = self._theme_menu(win)
-        return theme_menu, next(
-            a for a in theme_menu.actions() if a.text() == label
-        )
-
-    def test_selecting_dark_saves_and_applies(
-        self, qt_app, tmp_path: Path,
-    ) -> None:
-        """Choosing Dark persists the choice and restyles immediately."""
+    def _run_settings(self, qt_app, chosen_theme: str):
+        """Open Settings, pick *chosen_theme*, accept; return mock handles."""
         win = ExportPreviewWindow(_make_service())
-        theme_menu, dark = self._action(win, "Dark")
         saved: list[AppSettings] = []
+
+        class _FakeDialog:
+            def __init__(self, settings, parent=None) -> None:
+                self.settings = AppSettings(
+                    ffmpeg_path=settings.ffmpeg_path,
+                    ffprobe_path=settings.ffprobe_path,
+                    theme=chosen_theme,
+                    language=settings.language,
+                    nft_until_text=settings.nft_until_text,
+                )
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
 
         with patch(
             "bootleg_catalog.ui.export_preview_window.load_settings",
@@ -4968,63 +4965,29 @@ class TestThemeMenu:
             "bootleg_catalog.ui.export_preview_window.save_settings",
             side_effect=lambda s: saved.append(s),
         ) as mock_save, patch(
+            "bootleg_catalog.ui.export_preview_window.SettingsDialog",
+            _FakeDialog,
+        ), patch(
             "bootleg_catalog.ui.export_preview_window.apply_theme",
         ) as mock_apply:
-            dark.trigger()
+            win._on_settings()
 
-        mock_load.assert_called_once()
-        mock_save.assert_called_once()
+        return mock_load, mock_save, mock_apply, saved
+
+    def test_selecting_dark_saves_and_applies(self, qt_app) -> None:
+        """Choosing Dark in Settings persists and restyles immediately."""
+        _load, _save, mock_apply, saved = self._run_settings(qt_app, "dark")
         assert saved and saved[0].theme == "dark"
         mock_apply.assert_called_once()
         assert mock_apply.call_args.args[0] is qt_app
         assert mock_apply.call_args.args[1] == "dark"
-        assert dark.isChecked()
-        assert [a.text() for a in theme_menu.actions() if a.isChecked()] == [
-            "Dark",
-        ]
 
-    def test_selecting_white_saves_and_applies(
-        self, qt_app, tmp_path: Path,
-    ) -> None:
-        """Choosing White persists the choice and restyles immediately."""
-        win = ExportPreviewWindow(_make_service())
-        theme_menu, white = self._action(win, "White")
-        saved: list[AppSettings] = []
-
-        with patch(
-            "bootleg_catalog.ui.export_preview_window.load_settings",
-            return_value=AppSettings(theme="dark"),
-        ) as mock_load, patch(
-            "bootleg_catalog.ui.export_preview_window.save_settings",
-            side_effect=lambda s: saved.append(s),
-        ) as mock_save, patch(
-            "bootleg_catalog.ui.export_preview_window.apply_theme",
-        ) as mock_apply:
-            white.trigger()
-
-        mock_load.assert_called_once()
-        mock_save.assert_called_once()
+    def test_selecting_white_saves_and_applies(self, qt_app) -> None:
+        """Choosing White in Settings persists and restyles immediately."""
+        _load, _save, mock_apply, saved = self._run_settings(qt_app, "white")
         assert saved and saved[0].theme == "white"
         mock_apply.assert_called_once()
-        assert mock_apply.call_args.args[0] is qt_app
         assert mock_apply.call_args.args[1] == "white"
-        assert [a.text() for a in theme_menu.actions() if a.isChecked()] == [
-            "White",
-        ]
-
-    def test_theme_actions_are_mutually_exclusive(self, qt_app) -> None:
-        win = ExportPreviewWindow(_make_service())
-        theme_menu = self._theme_menu(win)
-        actions = {a.text(): a for a in theme_menu.actions()}
-
-        actions["Dark"].setChecked(True)
-        assert [a.text() for a in theme_menu.actions() if a.isChecked()] == [
-            "Dark",
-        ]
-        actions["White"].setChecked(True)
-        assert [a.text() for a in theme_menu.actions() if a.isChecked()] == [
-            "White",
-        ]
 
 
 # ---------------------------------------------------------------------------
@@ -5822,3 +5785,568 @@ class TestPreviewRecordingPageMapping:
         # No recordings at all -> None (and UI falls back to the end).
         widget._recording_pages = {}
         assert widget.current_recording_index() is None
+
+
+
+# ---------------------------------------------------------------------------
+# File > Open Recent submenu
+# ---------------------------------------------------------------------------
+
+class TestOpenRecentMenu:
+    @staticmethod
+    def _entries(*names: str) -> list:
+        from bootleg_catalog.core.recent_sessions import RecentEntry
+
+        return [
+            RecentEntry(
+                display_name=name,
+                path=f"C:/sessions/{name}.bootleg",
+                last_opened=f"2026-01-0{i + 1}T00:00:00+00:00",
+            )
+            for i, name in enumerate(names)
+        ]
+
+    def _recent_action_texts(self, menu) -> list[str]:
+        return [a.text() for a in menu.actions() if not a.isSeparator()]
+
+    def test_submenu_exists_under_file(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        file_menu = next(
+            a.menu() for a in win.menuBar().actions() if a.text() == "File"
+        )
+        recent = [
+            a.menu() for a in file_menu.actions() if a.text() == "Open Recent"
+        ]
+        assert recent and recent[0] is not None
+        assert win._recent_menu is recent[0]
+
+    def test_placeholder_when_empty(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.RecentSessions",
+        ) as MockRecents:
+            MockRecents.return_value.list.return_value = []
+            win._populate_recent_menu()
+        actions = win._recent_menu.actions()
+        assert [a.text() for a in actions] == ["No recent sessions"]
+        assert actions[0].isEnabled() is False
+
+    def test_entries_after_saves(self, qt_app, tmp_path: Path) -> None:
+        """Two saves leave two Open Recent entries, newest first."""
+        win = ExportPreviewWindow(_make_service())
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.RecentSessions",
+        ) as MockRecents:
+            mock = MockRecents.return_value
+            mock.list.return_value = self._entries("Newest", "Oldest")
+            win._populate_recent_menu()
+        texts = self._recent_action_texts(win._recent_menu)
+        assert texts == ["Newest", "Oldest", "Clear Recent List"]
+
+    def test_max_ten_entries(self, qt_app) -> None:
+        from bootleg_catalog.core.recent_sessions import RecentSessions
+
+        assert RecentSessions.MAX_ENTRIES == 10
+        win = ExportPreviewWindow(_make_service())
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.RecentSessions",
+        ) as MockRecents:
+            MockRecents.return_value.list.return_value = self._entries(
+                *[f"Session {i}" for i in range(10)]
+            )
+            win._populate_recent_menu()
+        texts = self._recent_action_texts(win._recent_menu)
+        assert texts[:-1] == [f"Session {i}" for i in range(10)]
+
+    def test_tooltip_is_full_path(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.RecentSessions",
+        ) as MockRecents:
+            MockRecents.return_value.list.return_value = self._entries("Alpha")
+            win._populate_recent_menu()
+        first = win._recent_menu.actions()[0]
+        assert first.toolTip() == "C:/sessions/Alpha.bootleg"
+
+    def test_clicking_entry_opens_session(self, qt_app) -> None:
+        service = _make_service()
+        win = ExportPreviewWindow(service)
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.RecentSessions",
+        ) as MockRecents, patch.object(service, "load") as mock_load, patch.object(
+            win, "_refresh",
+        ) as mock_refresh:
+            mock = MockRecents.return_value
+            mock.list.return_value = self._entries("Alpha", "Beta")
+            win._populate_recent_menu()
+            # Second entry -> Beta
+            win._recent_menu.actions()[1].trigger()
+
+        mock_load.assert_called_once_with("C:/sessions/Beta.bootleg")
+        mock_refresh.assert_called_once()
+        mock.add.assert_called_once()
+
+    def test_clear_empties_list_and_shows_placeholder(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.RecentSessions",
+        ) as MockRecents:
+            mock = MockRecents.return_value
+            mock.list.return_value = self._entries("Alpha", "Beta")
+            win._populate_recent_menu()
+            assert "Clear Recent List" in self._recent_action_texts(
+                win._recent_menu
+            )
+
+            # After clearing, the list is empty and the placeholder shows.
+            mock.list.return_value = []
+            clear_action = next(
+                a
+                for a in win._recent_menu.actions()
+                if a.text() == "Clear Recent List"
+            )
+            clear_action.trigger()
+
+        mock.clear.assert_called_once()
+        actions = win._recent_menu.actions()
+        assert [a.text() for a in actions] == ["No recent sessions"]
+        assert actions[0].isEnabled() is False
+
+    def test_menu_repopulates_on_about_to_show(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.RecentSessions",
+        ) as MockRecents:
+            MockRecents.return_value.list.return_value = self._entries("Fresh")
+            win._recent_menu.aboutToShow.emit()
+        assert "Fresh" in self._recent_action_texts(win._recent_menu)
+
+
+# ---------------------------------------------------------------------------
+# Keyboard shortcuts
+# ---------------------------------------------------------------------------
+
+class TestKeyboardShortcuts:
+    def test_all_shortcuts_registered(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        expected = {
+            "settings": "Ctrl+,",
+            "add_video": "Ctrl+Shift+V",
+            "add_audio": "Ctrl+Shift+A",
+            "add_divider": "Ctrl+Shift+D",
+            "move_up": "Alt+Up",
+            "move_down": "Alt+Down",
+            "theme_white": "Ctrl+1",
+            "theme_modern": "Ctrl+2",
+            "theme_dark": "Ctrl+3",
+        }
+        actual = {
+            name: sc.key().toString() for name, sc in win._shortcuts.items()
+        }
+        assert actual == expected
+
+    def test_settings_shortcut_opens_settings(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        with patch.object(win, "_on_settings") as mock_settings:
+            win._shortcuts["settings"].activated.emit()
+        mock_settings.assert_called_once()
+
+    def test_add_shortcuts_trigger_handlers(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        with patch.object(win, "_on_add_video_recording") as mock_video, patch.object(
+            win, "_on_add_audio_recording",
+        ) as mock_audio, patch.object(win, "_on_add_divider") as mock_divider:
+            win._shortcuts["add_video"].activated.emit()
+            win._shortcuts["add_audio"].activated.emit()
+            win._shortcuts["add_divider"].activated.emit()
+        mock_video.assert_called_once()
+        mock_audio.assert_called_once()
+        mock_divider.assert_called_once()
+
+    def test_move_shortcuts_trigger_reorder(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        with patch.object(win, "_move_selected_mark") as mock_move:
+            win._shortcuts["move_up"].activated.emit()
+            win._shortcuts["move_down"].activated.emit()
+        assert [c.args[0] for c in mock_move.call_args_list] == [-1, 1]
+
+    def test_theme_shortcuts_save_and_apply(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.load_settings",
+        ) as mock_load, patch(
+            "bootleg_catalog.ui.export_preview_window.save_settings",
+        ) as mock_save, patch(
+            "bootleg_catalog.ui.export_preview_window.apply_theme",
+        ) as mock_apply:
+            mock_load.return_value = AppSettings(theme="white")
+            win._shortcuts["theme_dark"].activated.emit()
+
+        mock_save.assert_called_once()
+        assert mock_save.call_args.args[0].theme == "dark"
+        mock_apply.assert_called_once()
+        assert mock_apply.call_args.args[1] == "dark"
+
+    def test_theme_shortcut_preserves_unrelated_settings(self, qt_app) -> None:
+        win = ExportPreviewWindow(_make_service())
+        original = AppSettings(theme="white", ffmpeg_path="/opt/ffmpeg")
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.load_settings",
+            return_value=original,
+        ), patch(
+            "bootleg_catalog.ui.export_preview_window.save_settings",
+        ) as mock_save, patch(
+            "bootleg_catalog.ui.export_preview_window.apply_theme",
+        ):
+            win._shortcuts["theme_modern"].activated.emit()
+        saved = mock_save.call_args.args[0]
+        assert saved.theme == "modern"
+        assert saved.ffmpeg_path == "/opt/ffmpeg"
+
+    def test_delete_shortcuts_scoped_to_table(self, qt_app) -> None:
+        """Delete/Backspace must not be window-global (text fields win)."""
+        from PySide6.QtCore import Qt
+
+        win = ExportPreviewWindow(_make_service())
+        for shortcut in (win._delete_shortcut, win._backspace_shortcut):
+            assert shortcut.context() == (
+                Qt.ShortcutContext.WidgetWithChildrenShortcut
+            )
+            assert shortcut.parent() is win._table
+
+    def test_text_field_undo_and_cut_not_intercepted(
+        self, qt_app, tmp_path: Path,
+    ) -> None:
+        """A QLineEdit keeps its own Ctrl+Z / Ctrl+X behaviour."""
+        from PySide6.QtGui import QKeySequence
+        from PySide6.QtWidgets import QLineEdit
+
+        win = ExportPreviewWindow(_make_service())
+        edit = QLineEdit("hello")
+        win.layout().addWidget(edit) if win.layout() is not None else None
+        edit.show()
+
+        # No window-level shortcut may claim undo/cut.
+        reserved = {
+            QKeySequence("Ctrl+Z").toString(),
+            QKeySequence("Ctrl+X").toString(),
+        }
+        claimed = {
+            sc.key().toString() for sc in win._shortcuts.values()
+        } | {
+            win._delete_shortcut.key().toString(),
+            win._backspace_shortcut.key().toString(),
+        }
+        assert not (reserved & claimed)
+
+
+# ---------------------------------------------------------------------------
+# Preview gap / block padding scale with zoom
+# ---------------------------------------------------------------------------
+
+class TestPreviewGapScaling:
+    """The preview's inter-recording gap and block padding scale with zoom."""
+
+    @staticmethod
+    def _document(gap: int = 12, text_bg: str | None = None):
+        from bootleg_catalog.core.layout_resolver import LayoutResolver
+        from bootleg_catalog.core.show_grouper import group_by_show
+        from bootleg_catalog.models.export_recording import ExportRecording
+        from bootleg_catalog.models.layout_model import (
+            FieldType,
+            LayoutElement,
+            LayoutLine,
+            LayoutModel,
+            PageConfig,
+        )
+
+        layout = LayoutModel(
+            name="L",
+            page_config=PageConfig(recording_gap_px=gap, text_background_color=text_bg),
+            show_header=[LayoutLine(elements=[
+                LayoutElement(
+                    kind="field", content="Show", field_type=FieldType.ARCHIVAL,
+                ),
+            ])],
+            video_body=[LayoutLine(elements=[
+                LayoutElement(
+                    kind="field", content="Venue", field_type=FieldType.ARCHIVAL,
+                ),
+            ])],
+        )
+        recs = [
+            ExportRecording(source_path="/a.mkv", show="A", venue="V1"),
+            ExportRecording(source_path="/b.mkv", show="A", venue="V2"),
+        ]
+        return LayoutResolver().resolve(layout, group_by_show(recs))
+
+    @staticmethod
+    def _spacers(widget) -> list[int]:
+        return [
+            op[1] for page in widget._layouts for op in page.ops
+            if op[0] == "spacer"
+        ]
+
+    def _at_zoom(self, widget, pct: int) -> None:
+        from bootleg_catalog.ui.widgets.export_preview_widget import ZOOM_CUSTOM
+
+        widget._zoom_combo.setCurrentText(ZOOM_CUSTOM)
+        widget._zoom_spin.setValue(pct)
+        widget._rebuild()
+
+    def test_spacer_uses_configured_gap(self, qt_app) -> None:
+        from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
+
+        widget = PreviewWidget()
+        widget.set_document(self._document(gap=30))
+        self._at_zoom(widget, 100)
+        assert self._spacers(widget) == [30]
+
+    def test_spacer_scales_with_zoom(self, qt_app) -> None:
+        from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
+
+        widget = PreviewWidget()
+        widget.set_document(self._document(gap=20))
+        heights = []
+        for pct in (50, 100, 200):
+            self._at_zoom(widget, pct)
+            heights.append(self._spacers(widget)[0])
+        assert heights == [10, 20, 40]
+
+    def test_zero_gap_means_no_spacer_room(self, qt_app) -> None:
+        from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
+
+        widget = PreviewWidget()
+        widget.set_document(self._document(gap=0))
+        self._at_zoom(widget, 100)
+        # A spacer never collapses to nothing (the flow clamps to 1px).
+        assert self._spacers(widget) == [1]
+
+    def test_block_background_adds_no_phantom_height(self, qt_app) -> None:
+        """A block-background line is measured at its rendered height.
+
+        Regression guard for the "giant blank space" bug: the flow used to
+        reserve a flat +24 px per block-background line (and +12 px per
+        inline highlight) on top of the font metrics, even though Qt's
+        rich-text layout ignores the ``<div>``/``<span>`` padding.  That
+        phantom reserve over-charged every page by ~26 px per line, so
+        pagination believed a page was full after roughly half the lines
+        it could really hold, leaving a large blank band at the bottom of
+        every page.  The flow's per-line charge must now equal the plain
+        ``_estimate_height_px`` (no extra padding).
+        """
+        from bootleg_catalog.ui.widgets.export_preview_widget import (
+            PreviewWidget,
+            _estimate_height_px,
+        )
+
+        widget = PreviewWidget()
+        widget.set_document(self._document(gap=12, text_bg="#FFFF00"))
+        self._at_zoom(widget, 100)
+        body = [
+            op for page in widget._layouts for op in page.ops
+            if op[0] == "line" and op[3] is not None
+        ]
+        assert body, "body lines should carry the block background"
+        line, font = body[0][1], body[0][2]
+        text = "".join(elem.text for elem in line.elements)
+        # The cursor charge for this line is exactly the estimate; the
+        # flow no longer adds a block/highlight padding reserve.
+        without_reserve = _estimate_height_px(text, font, widget._content_w)
+        # Re-deriving through the private helper the flow uses must match.
+        assert widget._estimate_line_height(line, font) == without_reserve
+
+
+# ---------------------------------------------------------------------------
+# Audio-only pagination fills the page (no giant blank band)
+# ---------------------------------------------------------------------------
+
+class TestAudioOnlyPaginationFill:
+    """An audio-only document must not leave a huge blank band per page.
+
+    Regression guard for the reported "giant blank space": with a block
+    background set, a phantom per-line height reserve made pagination
+    believe a page was full after roughly half the lines it could hold.
+    """
+
+    @staticmethod
+    def _audio_document(n: int = 25, text_bg: str | None = "#EEEEEE"):
+        from bootleg_catalog.core.layout_resolver import LayoutResolver
+        from bootleg_catalog.core.show_grouper import group_by_show
+        from bootleg_catalog.models.export_recording import ExportRecording
+        from bootleg_catalog.models.layout_model import (
+            FieldType,
+            LayoutElement,
+            LayoutLine,
+            LayoutModel,
+            PageConfig,
+            ScreenshotConfig,
+        )
+
+        def fline(field: str) -> LayoutLine:
+            return LayoutLine(elements=[
+                LayoutElement(
+                    kind="field", content=field, field_type=FieldType.ARCHIVAL,
+                ),
+            ])
+
+        layout = LayoutModel(
+            name="Audio",
+            page_config=PageConfig(text_background_color=text_bg),
+            screenshot_config=ScreenshotConfig(enabled=False),
+            show_header=[fline("Show"), fline("Date")],
+            video_body=[fline("Date")],
+            audio_body=[
+                fline("Date"), fline("Source"), fline("Quality"),
+                fline("Cast"), fline("Notes"),
+            ],
+        )
+        long_cast = (
+            "Singers: Francesca Gagnon (White), Isabelle Corradi (Black),"
+            " and the full touring ensemble."
+        )
+        recs = [
+            ExportRecording(
+                source_path=f"/a{i}.flac",
+                is_audio=True,
+                show="Alegria",
+                date="1994-10-15",
+                source="Soundboard",
+                quality="A+",
+                cast=long_cast,
+                notes="Complete concert recording; minor crowd noise.",
+                screenshot_paths=[],
+            )
+            for i in range(n)
+        ]
+        return LayoutResolver().resolve(layout, group_by_show(recs))
+
+    @staticmethod
+    def _page_fill(widget) -> list[float]:
+        """Per-page fraction of the content height the flow actually used."""
+        from bootleg_catalog.ui.widgets.export_preview_widget import (
+            _ROW_GAP_PX,
+            _estimate_height_px,
+        )
+
+        fills = []
+        for page_layout in widget._layouts:
+            used = 0
+            for op in page_layout.ops:
+                if op[0] == "line":
+                    text = "".join(e.text for e in op[1].elements)
+                    used += _estimate_height_px(
+                        text, op[2], widget._content_w
+                    ) + _ROW_GAP_PX
+                elif op[0] == "spacer":
+                    used += op[1] + _ROW_GAP_PX
+            if page_layout.content_h:
+                fills.append(used / page_layout.content_h)
+        return fills
+
+    def test_non_final_pages_are_nearly_full(self, qt_app) -> None:
+        from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
+
+        widget = PreviewWidget()
+        widget.set_document(self._audio_document())
+        fills = self._page_fill(widget)
+        assert len(fills) >= 2, fills
+        # Every page except the last must be nearly full.  Before the fix
+        # these sat at ~0.5 because of the phantom +24 px per line.
+        for index, fill in enumerate(fills[:-1]):
+            assert fill > 0.9, f"page {index} only {fill:.0%} full: {fills}"
+
+    def test_block_background_page_holds_about_twice_the_old_count(
+        self, qt_app,
+    ) -> None:
+        """The first page holds roughly as many lines as a plain page does."""
+        from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
+
+        plain = PreviewWidget()
+        plain.set_document(self._audio_document(text_bg=None))
+        blocked = PreviewWidget()
+        blocked.set_document(self._audio_document(text_bg="#EEEEEE"))
+
+        plain_ops = len(plain._layouts[0].ops)
+        blocked_ops = len(blocked._layouts[0].ops)
+        # The block background adds no height, so both first pages should
+        # carry a comparable number of items (not half).
+        assert blocked_ops >= int(plain_ops * 0.85), (
+            f"block-background page holds {blocked_ops} ops vs"
+            f" {plain_ops} for a plain page"
+        )
+
+    def test_no_phantom_screenshot_rows_for_audio(self, qt_app) -> None:
+        """Audio recordings with no screenshots flow no screenshot rows."""
+        from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
+
+        widget = PreviewWidget()
+        widget.set_document(self._audio_document())
+        kinds = {
+            op[0] for page in widget._layouts for op in page.ops
+        }
+        assert "screenshot_row" not in kinds, kinds
+
+
+# ---------------------------------------------------------------------------
+# Preview show-header font follows the page config, like the PDF
+# ---------------------------------------------------------------------------
+
+class TestPreviewHeaderFont:
+    @staticmethod
+    def _header_font(header_font: str, body_font: str = "Segoe UI"):
+        from bootleg_catalog.core.layout_resolver import LayoutResolver
+        from bootleg_catalog.core.show_grouper import group_by_show
+        from bootleg_catalog.models.export_recording import ExportRecording
+        from bootleg_catalog.models.layout_model import (
+            FieldType,
+            LayoutElement,
+            LayoutLine,
+            LayoutModel,
+            PageConfig,
+            ScreenshotConfig,
+        )
+        from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
+
+        def fline(field: str) -> LayoutLine:
+            return LayoutLine(elements=[
+                LayoutElement(
+                    kind="field", content=field, field_type=FieldType.ARCHIVAL,
+                ),
+            ])
+
+        layout = LayoutModel(
+            name="H",
+            page_config=PageConfig(body_font=body_font, header_font=header_font),
+            screenshot_config=ScreenshotConfig(enabled=False),
+            show_header=[fline("Show")],
+            video_body=[fline("Date")],
+            audio_body=[fline("Date")],
+        )
+        rec = ExportRecording(
+            source_path="/a.flac", is_audio=True, show="Alegria",
+            screenshot_paths=[],
+        )
+        doc = LayoutResolver().resolve(layout, group_by_show([rec]))
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(doc)
+        header_op = widget._layouts[0].ops[0]
+        assert header_op[0] == "line"
+        return header_op[2]
+
+    def test_heavy_header_family_is_used_not_force_bodied(self, qt_app) -> None:
+        font = self._header_font("Segoe UI Black")
+        assert font.family() == "Segoe UI Black"
+        assert font.bold() is False, "a heavy face must not be double-bolded"
+
+    def test_normal_header_family_is_bold(self, qt_app) -> None:
+        font = self._header_font("Segoe UI")
+        assert font.family() == "Segoe UI"
+        assert font.bold() is True
+
+    def test_header_size_falls_back_to_thirteen(self, qt_app) -> None:
+        """No style on the header line keeps the 13 pt fallback."""
+        font = self._header_font("Segoe UI")
+        assert font.pointSizeF() == pytest.approx(13.0)
+

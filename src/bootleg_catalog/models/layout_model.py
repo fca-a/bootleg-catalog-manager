@@ -261,6 +261,10 @@ class PageConfig:
     # Grouping: when True, consecutive audio-only and video recordings
     # of the SAME show form separate show sections (the header repeats).
     separate_audio_video: bool = False
+    # Vertical gap between consecutive recordings, in unscaled preview
+    # pixels; the PDF uses it as the wrapper's bottom margin and the
+    # Preview as the recording-to-recording spacer.  0 = no gap.
+    recording_gap_px: int = 12
 
     def __post_init__(self) -> None:
         self.width_mm, self.height_mm = page_size_dimensions_mm(
@@ -273,6 +277,13 @@ class PageConfig:
         self.show_header_background_color = _optional_hex(
             self.show_header_background_color
         )
+        # A hand-edited payload can carry a negative or non-numeric gap;
+        # clamp instead of raising so loading never breaks.
+        try:
+            gap = int(self.recording_gap_px)
+        except (TypeError, ValueError):
+            gap = 12
+        self.recording_gap_px = max(0, gap)
 
     def effective_margins_mm(self) -> tuple[float, float, float, float]:
         """Return ``(top, right, bottom, left)`` effective margins in mm.

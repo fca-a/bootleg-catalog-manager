@@ -33,6 +33,7 @@ from bootleg_catalog.core.layout_pdf_exporter import (
     LayoutPDFExportError,
     _BODY_FONT_SIZE_PT,
     _HEADER_FONT_SIZE_PT,
+    build_document_html,
     export_layout_pdf,
     resolve_logo_slot,
     resolve_text_slot,
@@ -90,6 +91,8 @@ def _make_recording(
 ) -> ExportRecording:
     defaults = dict(
         source_path=source_path,
+        title=title,
+        show=show,
         extension=".mkv",
         file_size=1_000_000_000,
         duration=7200.0,
@@ -2623,7 +2626,10 @@ class TestQtPagination:
         assert bottom == raw.bottom() - margin, (
             "the inter-recording margin must not count as content"
         )
-        assert margin == 25.0, "the emitted gap is margin-bottom:25px"
+        assert margin == 12.0, (
+            "the emitted gap is PageConfig.recording_gap_px "
+            "(default margin-bottom:12px)"
+        )
 
         block = document.firstBlock()
         text_bottom = None
@@ -3001,9 +3007,9 @@ class TestNoBackgrounds:
 class TestResolveTextSlot:
     def test_resolves_markers_and_plain_text(self) -> None:
         """{Field}/[Field] markers resolve; plain text passes through."""
-        rec = _make_recording(year=1995)
-        slot = TextSlot(text="[Year] ({Duration}) literal")
-        assert resolve_text_slot(slot, rec) == "1995 (2:00:00) literal"
+        rec = _make_recording(show="My Show")
+        slot = TextSlot(text="[Show] ({Duration}) literal")
+        assert resolve_text_slot(slot, rec) == "My Show (2:00:00) literal"
 
     def test_missing_field_resolves_to_empty_string(self) -> None:
         """An unregistered field resolves to empty, not an error."""
@@ -3020,7 +3026,7 @@ class TestPDFHeaderFooter:
     def test_header_resolves_markers_against_recording(
         self, tmp_path: Path,
     ) -> None:
-        """A header center slot with [Year] resolves against the recording.
+        """A header center slot with [Show] resolves against the recording.
 
         "Alegría" (í = U+00ED) is latin-1, so validation passes; the
         resolved text reaches the painter as a chrome text op (chrome
@@ -3029,9 +3035,9 @@ class TestPDFHeaderFooter:
         header = HeaderConfig(
             enabled=True,
             scope="all",
-            center=TextSlot(text="Alegr\u00eda / [Year]"),
+            center=TextSlot(text="Alegr\u00eda / [Show]"),
         )
-        rec = _make_resolved_recording(year=2010)
+        rec = _make_resolved_recording(show="Alegr\u00eda 2010")
         doc = _make_document(recordings=[rec], header=header)
         out = tmp_path / "header_resolve.pdf"
 
@@ -3039,7 +3045,7 @@ class TestPDFHeaderFooter:
 
         assert _assert_pdf_created(result) == 1
         texts = [op.text for op in bands[0]["ops"] if op.kind == "text"]
-        assert "Alegr\u00eda / 2010" in texts
+        assert "Alegr\u00eda / Alegr\u00eda 2010" in texts
 
     def test_header_scope_first_renders_once(
         self, tmp_path: Path,
@@ -3173,9 +3179,9 @@ class TestPDFHeaderFooter:
         """An enabled footer resolves its text into the footer band ops."""
         footer = FooterConfig(
             enabled=True,
-            center=TextSlot(text="Bootleg Catalog [Year]"),
+            center=TextSlot(text="Bootleg Catalog [Show]"),
         )
-        rec = _make_long_recording(num_lines=120, year=1999)
+        rec = _make_long_recording(num_lines=120, show="Live 1999")
         doc = _make_document(recordings=[rec], footer=footer)
         out = tmp_path / "footer_all.pdf"
 
@@ -3187,7 +3193,7 @@ class TestPDFHeaderFooter:
         assert footers, "the export never planned a footer band"
         assert footers[0]["at_top"] is False
         texts = [op.text for op in footers[0]["ops"] if op.kind == "text"]
-        assert "Bootleg Catalog 1999" in texts
+        assert "Bootleg Catalog Live 1999" in texts
 
     def test_footer_text_is_plain_not_bold(self, tmp_path: Path) -> None:
         """Footer text rides an explicit normal-weight 9 pt body-font op.
@@ -3800,3 +3806,342 @@ def test_divider_html_style_matches_preview_qfont_default(qt_app) -> None:
     assert font.pointSizeF() == pytest.approx(14 * widget._scale)
     assert font.bold() is True
     assert font.italic() is False
+
+
+# ---------------------------------------------------------------------------
+# Heavy header faces: no double bold
+# ---------------------------------------------------------------------------
+
+class TestHeavyHeaderFont:
+    def test_heavy_markers_detected(self) -> None:
+        from bootleg_catalog.core.layout_pdf_exporter import _is_heavy_font
+
+        assert _is_heavy_font("Segoe UI Black") is True
+        assert _is_heavy_font("Arial Black") is True
+        assert _is_heavy_font("Inter ExtraBold") is True
+        assert _is_heavy_font("Ultra Condensed") is True
+        assert _is_heavy_font("Helvetica") is False
+        assert _is_heavy_font("Segoe UI") is False
+        assert _is_heavy_font(None) is False
+        assert _is_heavy_font("") is False
+
+    def _header_div(self, header_font: str) -> str:
+        from bootleg_catalog.core.layout_resolver import LayoutResolver
+        from bootleg_catalog.core.show_grouper import group_by_show
+        from bootleg_catalog.models.layout_model import PageConfig
+
+        page_config = PageConfig(body_font="Segoe UI", header_font=header_font)
+        layout = _make_layout()
+        layout.page_config = page_config
+        rec = _make_recording(show="Alegria")
+        doc = LayoutResolver().resolve(layout, group_by_show([rec]))
+        html = build_document_html(doc)
+        match = re.search(
+            r"<div style=\"margin:0; padding:0; page-break-after: avoid;[^\"]*\"",
+            html,
+        )
+        assert match is not None
+        return match.group(0)
+
+    def test_heavy_header_face_skips_font_weight(self) -> None:
+        div = self._header_div("Segoe UI Black")
+        assert "font-weight:bold" not in div
+        assert "Segoe UI Black" in div
+
+    def test_normal_header_face_still_bold(self) -> None:
+        div = self._header_div("Segoe UI")
+        assert "font-weight:bold" in div
+
+
+# ---------------------------------------------------------------------------
+# Configured inter-recording gap
+# ---------------------------------------------------------------------------
+
+class TestRecordingGap:
+    @staticmethod
+    def _wrapper_margins(html: str) -> list[str]:
+        return re.findall(
+            r'cellpadding="0" style="page-break-inside: avoid; '
+            r'margin-bottom:(\d+)px;">',
+            html,
+        )
+
+    def _html(self, gap: int) -> str:
+        from bootleg_catalog.core.layout_resolver import LayoutResolver
+        from bootleg_catalog.core.show_grouper import group_by_show
+
+        layout = _make_layout()
+        layout.page_config = PageConfig(recording_gap_px=gap)
+        recs = [
+            _make_recording(show="A", venue="V1"),
+            _make_recording(show="A", venue="V2"),
+        ]
+        doc = LayoutResolver().resolve(layout, group_by_show(recs))
+        return build_document_html(doc)
+
+    def test_default_gap_is_twelve(self) -> None:
+        assert PageConfig().recording_gap_px == 12
+
+    def test_round_trip(self) -> None:
+        config = PageConfig(recording_gap_px=30)
+        assert PageConfig.from_dict(config.to_dict()).recording_gap_px == 30
+
+    def test_missing_key_falls_back_to_default(self) -> None:
+        data = PageConfig().to_dict()
+        del data["recording_gap_px"]
+        assert PageConfig.from_dict(data).recording_gap_px == 12
+
+    def test_negative_and_garbage_clamp(self) -> None:
+        assert PageConfig(recording_gap_px=-5).recording_gap_px == 0
+        assert PageConfig(recording_gap_px="nope").recording_gap_px == 12
+
+    def test_wrapper_uses_configured_gap(self) -> None:
+        assert self._wrapper_margins(self._html(30)) == ["30", "30"]
+
+    def test_wrapper_uses_default_gap(self) -> None:
+        assert self._wrapper_margins(self._html(12)) == ["12", "12"]
+
+    def test_zero_gap_still_finds_wrappers(self) -> None:
+        """A 0 px gap must not defeat the pagination wrapper inventory."""
+        from bootleg_catalog.core.layout_pdf_exporter import _measure_layout
+
+        page_config = PageConfig(recording_gap_px=0)
+        html = self._html(0)
+        measure = _measure_layout(html, page_config)
+        assert measure is not None
+        assert len(measure.wrappers) == 2
+
+    def test_page_setup_spin_loads_and_saves(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            PageSetupDialog,
+        )
+
+        dlg = PageSetupDialog(PageConfig(recording_gap_px=40))
+        assert dlg._recording_gap_spin.value() == 40
+
+        dlg._recording_gap_spin.setValue(18)
+        with patch.object(dlg, "accept"):
+            dlg._on_accept()
+        assert dlg.result_page_config.recording_gap_px == 18
+
+
+# ---------------------------------------------------------------------------
+# Preview / PDF parity: header family and inter-recording gap
+# ---------------------------------------------------------------------------
+
+def _two_audio_recordings(page_config: PageConfig, **layout_overrides):
+    """Resolve a 2-recording AUDIO document under *page_config*."""
+    from bootleg_catalog.core.layout_resolver import LayoutResolver
+    from bootleg_catalog.core.show_grouper import group_by_show
+    from bootleg_catalog.models.layout_model import FieldType
+
+    layout = _make_layout(
+        audio_body=[
+            LayoutLine(elements=[
+                LayoutElement(
+                    kind="field", content="Date", field_type=FieldType.ARCHIVAL,
+                ),
+            ]),
+        ],
+        **layout_overrides,
+    )
+    layout.page_config = page_config
+    recs = [
+        _make_recording(show="A", date="1994-10-", is_audio=True),
+        _make_recording(show="A", date="1994-11-", is_audio=True),
+    ]
+    return LayoutResolver().resolve(layout, group_by_show(recs))
+
+
+def _pdf_text_gap(doc, page_config: PageConfig) -> float:
+    """Vertical px between the last text line of rec 0 and the first of rec 1."""
+    from bootleg_catalog.core.layout_pdf_exporter import (
+        _make_text_document,
+        usable_height_px,
+    )
+
+    html = build_document_html(doc)
+    tdoc = _make_text_document(
+        html, page_config, float(usable_height_px(page_config))
+    )
+    doc_layout = tdoc.documentLayout()
+    bodies: list[tuple[float, float]] = []
+    block = tdoc.firstBlock()
+    while block.isValid():
+        if block.text().strip().startswith("1994-"):
+            rect = doc_layout.blockBoundingRect(block)
+            bodies.append((float(rect.top()), float(rect.bottom())))
+        block = block.next()
+    assert len(bodies) == 2, f"expected 2 body lines, got {bodies}"
+    return bodies[1][0] - bodies[0][1]
+
+
+def _preview_recording_gap(doc, qt_app) -> int:
+    """Vertical px between the last body label of rec 0 and the first of rec 1."""
+    from PySide6.QtWidgets import QComboBox, QFrame, QLabel
+
+    from bootleg_catalog.ui.widgets.export_preview_widget import PreviewWidget
+
+    widget = PreviewWidget()
+    widget.show()
+    widget.resize(900, 900)
+    widget.findChild(QComboBox, "zoomComboBox").setCurrentText("100%")
+    widget.set_document(doc)
+    qt_app.processEvents()
+    page = widget.findChild(QFrame, "previewPage")
+    assert page is not None
+    layout = page.layout()
+    labels = [
+        layout.itemAt(i).widget() for i in range(layout.count())
+    ]
+    body = [
+        lb for lb in labels
+        if isinstance(lb, QLabel) and "1994-1" in lb.text()
+    ]
+    assert len(body) == 2, [getattr(lb, "text", lambda: lb)() for lb in labels]
+    first, second = body
+    gap = second.geometry().y() - (
+        first.geometry().y() + first.geometry().height()
+    )
+    widget.close()
+    for _ in range(3):
+        qt_app.processEvents()
+    return gap
+
+
+class TestPreviewPDFParity:
+    """The Export Preview and the PDF must agree on the things users see."""
+
+    def test_header_family_matches_pdf(self, qt_app) -> None:
+        """Preview resolves the same header family the PDF declares."""
+        from PySide6.QtWidgets import QComboBox
+
+        from bootleg_catalog.core.layout_pdf_exporter import _load_font
+        from bootleg_catalog.ui.widgets.export_preview_widget import (
+            PreviewWidget,
+        )
+
+        for header_font in ("Segoe UI Black", "Segoe UI", "Arial", "Helvetica"):
+            page_config = PageConfig(
+                body_font="Segoe UI", header_font=header_font
+            )
+            doc = _two_audio_recordings(page_config)
+            expected = _load_font(header_font)
+
+            # PDF: the header div names the resolved family.
+            html = build_document_html(doc)
+            assert expected in html, f"{expected!r} missing from PDF header"
+
+            # Preview: the first flowed op is the header line; its QFont
+            # family must be the SAME resolved family.
+            widget = PreviewWidget()
+            widget.show()
+            widget.resize(900, 900)
+            widget.findChild(QComboBox, "zoomComboBox").setCurrentText("100%")
+            widget.set_document(doc)
+            qt_app.processEvents()
+            header_op = widget._layouts[0].ops[0]
+            assert header_op[0] == "line"
+            assert header_op[2].family() == expected
+            widget.close()
+            for _ in range(3):
+                qt_app.processEvents()
+
+    def test_preview_gap_matches_pdf_with_block_background(self, qt_app) -> None:
+        """A block-background document's preview gap equals the PDF gap.
+
+        Regression guard for the preview/PDF spacing drift: the preview
+        drew ``recording_gap_px`` plus its own layout spacing, while the
+        PDF drew the wrapper margin plus its block spacing.  Both are now
+        reconciled to the PDF's effective gap.
+        """
+        page_config = PageConfig(
+            recording_gap_px=12, text_background_color="#EEEEEE"
+        )
+        doc = _two_audio_recordings(page_config)
+        pdf_gap = _pdf_text_gap(doc, page_config)
+        preview_gap = _preview_recording_gap(doc, qt_app)
+        assert abs(preview_gap - pdf_gap) <= 2, (
+            f"preview gap {preview_gap}px vs PDF gap {pdf_gap}px"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Cross-platform font resolution
+# ---------------------------------------------------------------------------
+
+class TestLoadFontPlatformGate:
+    """Font FILE loading is Windows-only; families resolve via Qt elsewhere."""
+
+    def test_non_windows_never_opens_a_font_file(self, tmp_path) -> None:
+        """On macOS/Linux a configured .ttf path is NOT opened as a file."""
+        from bootleg_catalog.core import layout_pdf_exporter
+
+        font_file = tmp_path / "Custom.ttf"
+        font_file.write_bytes(b"\x00\x00\x01\x00")  # not a real font
+        with patch.object(layout_pdf_exporter.sys, "platform", "linux"), \
+                patch.object(
+                    layout_pdf_exporter,
+                    "_ensure_gui_application",
+                ) as ensure_gui:
+            resolved = layout_pdf_exporter._load_font(str(font_file))
+        # The path comes back unchanged and no GUI/font-database work ran.
+        assert resolved == str(font_file)
+        ensure_gui.assert_not_called()
+
+    def test_non_windows_windows_font_path_is_not_touched(self) -> None:
+        """A ``C:\\Windows\\Fonts`` setting is returned verbatim off Windows."""
+        from bootleg_catalog.core import layout_pdf_exporter
+
+        windows_path = r"C:\Windows\Fonts\segoeui.ttf"
+        with patch.object(layout_pdf_exporter.sys, "platform", "darwin"):
+            assert layout_pdf_exporter._load_font(windows_path) == windows_path
+
+    def test_family_names_pass_through_everywhere(self) -> None:
+        from bootleg_catalog.core import layout_pdf_exporter
+
+        for platform in ("win32", "darwin", "linux"):
+            with patch.object(
+                layout_pdf_exporter.sys, "platform", platform
+            ):
+                assert layout_pdf_exporter._load_font("Segoe UI Black") == (
+                    "Segoe UI Black"
+                )
+
+    def test_none_falls_back_to_helvetica(self) -> None:
+        from bootleg_catalog.core.layout_pdf_exporter import _load_font
+
+        assert _load_font(None) == "Helvetica"
+        assert _load_font("") == "Helvetica"
+
+
+# ---------------------------------------------------------------------------
+# No hardcoded catalogue data in production logic
+# ---------------------------------------------------------------------------
+
+class TestShowNameIsDocumentDriven:
+    """The exporter renders whatever show name the document carries.
+
+    Guards against a hardcoded show constant leaking into production
+    logic: two unrelated show names must both round-trip verbatim.
+    """
+
+    @pytest.mark.parametrize(
+        "show_name",
+        ["Zzyzx Test Show 9000", "Completely Different Act", "Ångström Live"],
+    )
+    def test_arbitrary_show_name_renders_verbatim(self, show_name: str) -> None:
+        rec = _make_resolved_recording()
+        section = ResolvedShowSection(
+            show_name=show_name,
+            header_lines=[
+                ResolvedLine(elements=[ResolvedElement(text=show_name)])
+            ],
+            recordings=[rec],
+        )
+        doc = ResolvedExportDocument(
+            layout=_make_layout(),
+            show_sections=[section],
+            separator=None,
+        )
+        assert show_name in build_document_html(doc)

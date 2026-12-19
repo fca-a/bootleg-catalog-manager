@@ -31,7 +31,7 @@ class RecordingTableModel(QAbstractTableModel):
     editable.
     """
 
-    COLUMNS: tuple[str, ...] = ("File", "Show", "Title", "Status")
+    COLUMNS: tuple[str, ...] = ("File", "Show", "Date", "Status")
     MARK_ROW_MIME = "application/x-bootleg-mark-row"
 
     drop_completed = Signal()
@@ -153,7 +153,7 @@ class RecordingTableModel(QAbstractTableModel):
         if column == 1:
             return rec.show or "\u2014"
         if column == 2:
-            return rec.title or "\u2014"
+            return rec.date or ""
         if column == 3:
             return "Error" if rec.probe_error else "OK"
         return None

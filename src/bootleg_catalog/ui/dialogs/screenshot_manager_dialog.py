@@ -252,7 +252,9 @@ class ScreenshotManagerDialog(QDialog):
         binding per call), and the slot is a zero-argument lambda so
         Qt's ``clicked(bool)`` never leaks into it.
         """
-        button = QPushButton(f"Add Image (Part {part})…", self)
+        button = QPushButton(
+            self.tr("Add Image (Part %1)…").replace("%1", str(part)), self,
+        )
         button.setObjectName(f"partAddButton{part}")
         button.clicked.connect(lambda: self._on_add_image_part(part))
         return button

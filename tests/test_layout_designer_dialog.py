@@ -1361,3 +1361,223 @@ class TestLayoutTokensPalette:
         dlg._token_list.itemDoubleClicked.emit(dlg._token_list.item(0))
 
         assert dlg._show_header_edit.toPlainText() == "[Screenshot:3]"
+
+
+class TestPageSetupGrouping:
+    """Page Setup groups its controls for readability (options review)."""
+
+    def test_groups_in_order(self, qt_app) -> None:
+        from PySide6.QtWidgets import QGroupBox
+
+        from bootleg_catalog.models.layout_model import PageConfig
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            PageSetupDialog,
+        )
+
+        dlg = PageSetupDialog(PageConfig())
+        titles = [box.title() for box in dlg.findChildren(QGroupBox)]
+        assert titles[:4] == ["Page", "Margins (mm)", "Fonts", "Grouping"]
+        assert "Screenshots" in titles
+        assert titles[-1] == "Backgrounds"
+
+    def test_page_group_holds_size_and_orientation(self, qt_app) -> None:
+        from PySide6.QtWidgets import QComboBox, QGroupBox
+
+        from bootleg_catalog.models.layout_model import PageConfig
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            PageSetupDialog,
+        )
+
+        dlg = PageSetupDialog(PageConfig())
+        page_box = next(
+            b for b in dlg.findChildren(QGroupBox) if b.title() == "Page"
+        )
+        combos = {c.objectName() for c in page_box.findChildren(QComboBox)}
+        assert {"pageSizeCombo", "orientationCombo"} <= combos
+        assert page_box.isAncestorOf(dlg._margin_spins["top"])
+
+    def test_grouping_box_holds_separate_audio_video(self, qt_app) -> None:
+        from PySide6.QtWidgets import QGroupBox
+
+        from bootleg_catalog.models.layout_model import PageConfig
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            PageSetupDialog,
+        )
+
+        dlg = PageSetupDialog(PageConfig(separate_audio_video=True))
+        grouping = next(
+            b for b in dlg.findChildren(QGroupBox) if b.title() == "Grouping"
+        )
+        assert grouping.isAncestorOf(dlg._separate_audio_video_check)
+        assert dlg._separate_audio_video_check.isChecked() is True
+
+
+class TestColourSwatchTooltips:
+    """Every colour swatch explains how to pick and clear a colour."""
+
+    TIP = "Click to choose a color, right-click to clear"
+
+    def test_format_bar_swatches_have_tooltip(self, qt_app) -> None:
+        from bootleg_catalog.models.layout_model import LayoutModel
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            LayoutDesignerDialog,
+        )
+
+        dlg = LayoutDesignerDialog(
+            LayoutModel(name="L", show_header=[], video_body=[])
+        )
+        assert dlg._highlight_swatch.toolTip() == self.TIP
+        assert dlg._colour_swatch.toolTip() == self.TIP
+
+    def test_page_setup_swatches_have_tooltip(self, qt_app) -> None:
+        from PySide6.QtWidgets import QPushButton
+
+        from bootleg_catalog.models.layout_model import PageConfig
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            PageSetupDialog,
+        )
+
+        dlg = PageSetupDialog(PageConfig())
+        swatches = [
+            b for b in dlg.findChildren(QPushButton) if b.toolTip() == self.TIP
+        ]
+        # 6 background swatches + the border colour button.
+        assert len(swatches) == 7
+
+    def test_header_footer_slot_swatches_have_tooltip(self, qt_app) -> None:
+        from PySide6.QtWidgets import QPushButton
+
+        from bootleg_catalog.models.layout_model import FooterConfig, HeaderConfig
+        from bootleg_catalog.ui.dialogs.header_footer_dialog import (
+            HeaderFooterDialog,
+        )
+
+        dlg = HeaderFooterDialog(
+            HeaderConfig(enabled=True, scope="all"),
+            FooterConfig(enabled=True),
+        )
+        swatches = [
+            b for b in dlg.findChildren(QPushButton) if b.toolTip() == self.TIP
+        ]
+        assert swatches, "no header/footer slot colour swatches found"
+
+
+class TestPaletteCustomFields:
+    """User-defined fields appear in the Archival palette and insert [Name]."""
+
+    def test_custom_field_listed_in_palette(self, qt_app) -> None:
+        from unittest.mock import patch
+
+        from bootleg_catalog.core.settings_service import AppSettings
+        from bootleg_catalog.models.layout_model import LayoutModel
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            LayoutDesignerDialog,
+        )
+
+        with patch(
+            "bootleg_catalog.core.settings_service.load_settings",
+            return_value=AppSettings(custom_fields=["Rating"]),
+        ):
+            dlg = LayoutDesignerDialog(
+                LayoutModel(name="L", show_header=[], video_body=[])
+            )
+
+        names = [
+            dlg._arch_list.item(i).text()
+            for i in range(dlg._arch_list.count())
+        ]
+        assert "Rating" in names
+        # Built-in fields keep their positions; custom ones come last.
+        assert names[-1] == "Rating"
+
+    def test_double_click_inserts_bracket_token(self, qt_app) -> None:
+        from unittest.mock import patch
+
+        from bootleg_catalog.core.settings_service import AppSettings
+        from bootleg_catalog.models.layout_model import LayoutModel
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            LayoutDesignerDialog,
+        )
+
+        with patch(
+            "bootleg_catalog.core.settings_service.load_settings",
+            return_value=AppSettings(custom_fields=["Rating"]),
+        ):
+            dlg = LayoutDesignerDialog(
+                LayoutModel(name="L", show_header=[], video_body=[])
+            )
+
+        dlg._last_focused = dlg._show_header_edit
+        item = next(
+            dlg._arch_list.item(i)
+            for i in range(dlg._arch_list.count())
+            if dlg._arch_list.item(i).text() == "Rating"
+        )
+        dlg._arch_list.itemDoubleClicked.emit(item)
+
+        assert dlg._show_header_edit.toPlainText() == "[Rating]"
+
+
+class TestSampleRecordings:
+    """The designer previews real Cirque du Soleil examples, not placeholders."""
+
+    def test_one_video_and_one_audio(self) -> None:
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            _make_sample_recordings,
+        )
+
+        recs = _make_sample_recordings()
+        assert len(recs) == 2
+        video = [r for r in recs if not r.is_audio]
+        audio = [r for r in recs if r.is_audio]
+        assert len(video) == 1
+        assert len(audio) == 1
+
+    def test_video_sample_values(self) -> None:
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            _make_sample_recordings,
+        )
+
+        video = next(r for r in _make_sample_recordings() if not r.is_audio)
+        assert video.show == "Alegría"  # accent preserved
+        assert video.date == "1997-07-10"
+        assert video.location == "Berlin"
+        assert video.country == "GER"
+        assert video.source == "Audience"
+        assert video.quality == "A+"
+        assert video.master == "Unknown"
+        assert video.extension == ".mov"
+        assert (video.video_width, video.video_height) == (1920, 1080)
+        assert video.duration == 3703.0  # 1:01:43
+        assert video.notes  # pro-shot context lives in Notes
+
+    def test_audio_sample_values(self) -> None:
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            _make_sample_recordings,
+        )
+
+        audio = next(r for r in _make_sample_recordings() if r.is_audio)
+        assert audio.show == "Alegría"
+        assert audio.location == "Santa Monica"
+        assert audio.country == "USA"
+        assert audio.source == "Soundboard"
+        assert audio.master == "Unknown"
+        assert audio.file_size == 165_466_112  # ~157.8 MB
+        assert audio.cast is not None
+        assert "Francesca Gagnon" in audio.cast
+        assert "Isabelle Corradi" in audio.cast
+        assert "(White)" in audio.cast
+        assert "(Black)" in audio.cast
+
+    def test_no_tokyo_placeholder_remains(self) -> None:
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            _make_sample_recordings,
+        )
+
+        for rec in _make_sample_recordings():
+            blob = " ".join(
+                str(value) for value in vars(rec).values()
+                if isinstance(value, str)
+            )
+            assert "Tokyo" not in blob
+            assert "Oslo" not in blob

@@ -1354,3 +1354,50 @@ def test_manifest_without_marks_loads_empty(tmp_path: Path) -> None:
     manifest.pop("marks", None)
     old_path = _write_manifest_zip(tmp_path / "no-marks.bootleg", manifest)
     assert load_session(old_path).marks == []
+
+
+# ---------------------------------------------------------------------------
+# User-defined custom fields survive a save/load cycle
+# ---------------------------------------------------------------------------
+
+def test_custom_fields_round_trip(tmp_path: Path) -> None:
+    rec = replace(
+        _full_recording(),
+        custom_fields={"Rating": "A+", "Condition": "Mint"},
+    )
+    data = SessionData(
+        display_name="Custom", layout=_layout(), recordings=[rec],
+    )
+    path = save_session(data, tmp_path / "custom.bootleg")
+    loaded = load_session(path)
+
+    assert loaded.recordings[0].custom_fields == {
+        "Rating": "A+", "Condition": "Mint",
+    }
+
+
+def test_missing_custom_fields_loads_empty(tmp_path: Path) -> None:
+    """A manifest written before the feature has no custom_fields key."""
+    data = SessionData(
+        display_name="Old", layout=_layout(), recordings=[_full_recording()],
+    )
+    path = save_session(data, tmp_path / "old.bootleg")
+
+    # Strip the key from the stored manifest to emulate an older file.
+    with zipfile.ZipFile(path) as zf:
+        manifest = json.loads(zf.read(MANIFEST_NAME))
+    for item in manifest["recordings"]:
+        item.pop("custom_fields", None)
+
+    rewritten = tmp_path / "old2.bootleg"
+    with zipfile.ZipFile(path) as src, zipfile.ZipFile(
+        rewritten, "w", zipfile.ZIP_DEFLATED,
+    ) as dst:
+        for info in src.infolist():
+            payload = src.read(info.filename)
+            if info.filename == MANIFEST_NAME:
+                payload = json.dumps(manifest).encode("utf-8")
+            dst.writestr(info, payload)
+
+    loaded = load_session(rewritten)
+    assert loaded.recordings[0].custom_fields == {}

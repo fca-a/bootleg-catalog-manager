@@ -100,8 +100,7 @@ class TestAddRecordingArchivalDefaults:
         rec = _make_recording()
         dlg = AddRecordingDialog(rec, _make_settings())
 
-        assert dlg.title_edit.text() == ""
-        assert dlg.year_edit.text() == ""
+        assert dlg.date_edit.text() == ""
         assert dlg.venue_edit.text() == ""
         assert dlg.notes_edit.toPlainText() == ""
         assert dlg.description_edit.toPlainText() == ""
@@ -256,15 +255,15 @@ class TestAddRecordingProbeError:
         dlg = AddRecordingDialog(rec, _make_settings())
 
         # The archival fields should still be editable
-        dlg.title_edit.setText("My Title")
-        dlg.year_edit.setText("2024")
+        dlg.venue_edit.setText("My Venue")
+        dlg.date_edit.setText("2024-05-01")
 
         dlg._on_save()
 
         result = dlg.result_recording
         assert result is not None
-        assert result.title == "My Title"
-        assert result.year == 2024
+        assert result.venue == "My Venue"
+        assert result.date == "2024-05-01"
 
     def test_no_probe_error_no_warning(self, qt_app: BootlegCatalogApplication) -> None:
         rec = _make_recording(probe_error=None)
@@ -282,8 +281,6 @@ class TestAddRecordingProbeError:
 class TestEditExportRecordingPrePopulate:
     def test_pre_populates_archival_fields(self, qt_app: BootlegCatalogApplication) -> None:
         rec = _make_recording(
-            title="Oakland '77",
-            year=1977,
             venue="Oakland Coliseum",
             source="Audience",
             type="Housecam",
@@ -293,8 +290,6 @@ class TestEditExportRecordingPrePopulate:
         )
         dlg = EditExportRecordingDialog(rec, _make_settings())
 
-        assert dlg.title_edit.text() == "Oakland '77"
-        assert dlg.year_edit.text() == "1977"
         assert dlg.venue_edit.text() == "Oakland Coliseum"
         assert dlg.source_edit.currentText() == "Audience"
         assert dlg.type_edit.currentText() == "Housecam"
@@ -406,56 +401,61 @@ class TestSaveBehavior:
     def test_save_returns_new_recording(self, qt_app: BootlegCatalogApplication) -> None:
         rec = _make_recording()
         dlg = EditExportRecordingDialog(rec, _make_settings())
-        dlg.title_edit.setText("New Title")
-        dlg.year_edit.setText("2024")
+        dlg.venue_edit.setText("New Venue")
+        dlg.date_edit.setText("2024-05-01")
 
         dlg._on_save()
 
         result = dlg.result_recording
         assert result is not None
         assert result is not rec
-        assert result.title == "New Title"
-        assert result.year == 2024
+        assert result.venue == "New Venue"
+        assert result.date == "2024-05-01"
         assert result.source_path == rec.source_path
 
     def test_original_not_modified(self, qt_app: BootlegCatalogApplication) -> None:
-        rec = _make_recording(title="Original")
+        rec = _make_recording(venue="Original")
         dlg = EditExportRecordingDialog(rec, _make_settings())
-        dlg.title_edit.setText("Changed")
+        dlg.venue_edit.setText("Changed")
 
         dlg._on_save()
 
-        assert rec.title == "Original"
+        assert rec.venue == "Original"
 
     def test_cancel_returns_none(self, qt_app: BootlegCatalogApplication) -> None:
-        rec = _make_recording(title="Original")
+        rec = _make_recording(venue="Original")
         dlg = EditExportRecordingDialog(rec, _make_settings())
-        dlg.title_edit.setText("Changed")
+        dlg.venue_edit.setText("Changed")
         dlg.reject()
 
         assert dlg.result_recording is None
 
     def test_whitespace_becomes_none(self, qt_app: BootlegCatalogApplication) -> None:
-        rec = _make_recording(title="Something")
+        rec = _make_recording(venue="Something")
         dlg = EditExportRecordingDialog(rec, _make_settings())
-        dlg.title_edit.setText("   ")
+        dlg.venue_edit.setText("   ")
 
         dlg._on_save()
 
         result = dlg.result_recording
         assert result is not None
-        assert result.title is None
+        assert result.venue is None
 
-    def test_empty_year_saved_as_none(self, qt_app: BootlegCatalogApplication) -> None:
-        rec = _make_recording(year=1999)
+    def test_removed_fields_keep_original_values(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        """Title/Year/Generation are no longer edited: values survive a save."""
+        rec = _make_recording(title="Legacy", year=1999, generation="1st gen")
         dlg = EditExportRecordingDialog(rec, _make_settings())
-        dlg.year_edit.setText("")
+        dlg.venue_edit.setText("Fillmore")
 
         dlg._on_save()
 
         result = dlg.result_recording
         assert result is not None
-        assert result.year is None
+        assert result.title == "Legacy"
+        assert result.year == 1999
+        assert result.generation == "1st gen"
 
     def test_whitespace_only_fields_become_none(self, qt_app: BootlegCatalogApplication) -> None:
         rec = _make_recording(venue="Fillmore")
@@ -495,44 +495,63 @@ class TestSaveBehavior:
 # Year validation
 # ---------------------------------------------------------------------------
 
-class TestYearValidation:
-    def test_invalid_year_stays_open(self, qt_app: BootlegCatalogApplication) -> None:
-        rec = _make_recording()
+class TestRemovedFieldsAndOrder:
+    """Title/Year/Generation are gone; remaining fields are grouped."""
+
+    def test_removed_fields_absent(self, qt_app: BootlegCatalogApplication) -> None:
+        dlg = EditExportRecordingDialog(_make_recording(), _make_settings())
+        assert not hasattr(dlg, "title_edit")
+        assert not hasattr(dlg, "year_edit")
+        assert not hasattr(dlg, "generation_edit")
+
+    def test_nft_date_label(self, qt_app: BootlegCatalogApplication) -> None:
+        rec = _make_recording(trade_status="NFT", trade_status_date="2026-12-31")
         dlg = EditExportRecordingDialog(rec, _make_settings())
-        dlg.year_edit.setText("not a year")
+        assert dlg.trade_status_date_label.text() == "NFT Date"
 
-        from unittest.mock import patch
-        with patch(
-            "bootleg_catalog.ui.dialogs.export_recording_dialog.QMessageBox.warning"
-        ) as mock_warn:
-            dlg._on_save()
-            mock_warn.assert_called_once()
-            assert "not a valid year" in mock_warn.call_args[0][2]
+    def test_archival_groups_in_order(self, qt_app: BootlegCatalogApplication) -> None:
+        from PySide6.QtWidgets import QGroupBox
 
-        assert dlg.result_recording is None
+        dlg = EditExportRecordingDialog(_make_recording(), _make_settings())
+        titles = [
+            box.title()
+            for box in dlg.findChildren(QGroupBox)
+        ]
+        expected = [
+            "Identification", "Place", "Media", "Trade",
+            "Notes and Description",
+        ]
+        # Keep only the archival groups (Technical Information is first).
+        archival_titles = [t for t in titles if t in expected]
+        assert archival_titles == expected
 
-    def test_valid_year_accepted(self, qt_app: BootlegCatalogApplication) -> None:
-        rec = _make_recording()
-        dlg = EditExportRecordingDialog(rec, _make_settings())
-        dlg.year_edit.setText("2024")
+    def test_group_field_order(self, qt_app: BootlegCatalogApplication) -> None:
+        from PySide6.QtWidgets import QGroupBox, QFormLayout
 
-        dlg._on_save()
+        dlg = EditExportRecordingDialog(_make_recording(), _make_settings())
+        by_title = {
+            box.title(): box for box in dlg.findChildren(QGroupBox)
+        }
 
-        result = dlg.result_recording
-        assert result is not None
-        assert result.year == 2024
+        def labels(title: str) -> list[str]:
+            box = by_title[title]
+            layout = box.layout()
+            assert isinstance(layout, QFormLayout)
+            out: list[str] = []
+            for row in range(layout.rowCount()):
+                item = layout.itemAt(row, QFormLayout.ItemRole.LabelRole)
+                label = item.widget() if item is not None else None
+                out.append(label.text() if label is not None else "")
+            return out
 
-    def test_negative_year_accepted(self, qt_app: BootlegCatalogApplication) -> None:
-        """Negative years are valid integers — the dialog accepts them."""
-        rec = _make_recording()
-        dlg = EditExportRecordingDialog(rec, _make_settings())
-        dlg.year_edit.setText("-500")
-
-        dlg._on_save()
-
-        result = dlg.result_recording
-        assert result is not None
-        assert result.year == -500
+        assert labels("Identification") == ["Show", "Date", "Cast"]
+        assert labels("Place") == ["Location", "Country", "Venue", "Tour"]
+        assert labels("Media") == [
+            "Type", "Source", "Quality",
+            "Audio Source", "Video Source", "Master",
+        ]
+        assert labels("Trade") == ["Trade Status", "NFT Date", "Trade Rule"]
+        assert labels("Notes and Description") == ["Notes", "Description"]
 
 
 # ---------------------------------------------------------------------------
@@ -615,3 +634,90 @@ class TestScreenshotManagerRipHint:
         dialog = ScreenshotManagerDialog(rec)
 
         assert dialog.findChild(QLabel, "ripHintLabel") is None
+
+
+# ---------------------------------------------------------------------------
+# User-defined custom fields on ExportRecording / Edit Recording
+# ---------------------------------------------------------------------------
+
+class TestCustomFieldsModel:
+    def test_default_is_empty_dict(self) -> None:
+        assert ExportRecording(source_path="/x.mkv").custom_fields == {}
+
+    def test_round_trip(self) -> None:
+        rec = _make_recording(custom_fields={"Rating": "A", "Condition": "Mint"})
+        restored = ExportRecording.from_dict(rec.to_dict())
+        assert restored.custom_fields == {"Rating": "A", "Condition": "Mint"}
+
+    def test_missing_key_loads_empty(self) -> None:
+        data = _make_recording().to_dict()
+        del data["custom_fields"]
+        assert ExportRecording.from_dict(data).custom_fields == {}
+
+    def test_malformed_value_loads_empty(self) -> None:
+        data = _make_recording().to_dict()
+        data["custom_fields"] = ["Rating"]
+        assert ExportRecording.from_dict(data).custom_fields == {}
+
+    def test_non_string_entries_dropped(self) -> None:
+        data = _make_recording().to_dict()
+        data["custom_fields"] = {"Rating": "A", "Bad": 3}
+        assert ExportRecording.from_dict(data).custom_fields == {"Rating": "A"}
+
+
+class TestEditDialogCustomFields:
+    def test_one_edit_per_configured_field(self, qt_app) -> None:
+        settings = _make_settings()
+        settings.custom_fields = ["Rating", "Condition"]
+        dlg = EditExportRecordingDialog(_make_recording(), settings)
+        assert list(dlg._custom_edits) == ["Rating", "Condition"]
+
+    def test_no_edits_without_configured_fields(self, qt_app) -> None:
+        dlg = EditExportRecordingDialog(_make_recording(), _make_settings())
+        assert dlg._custom_edits == {}
+
+    def test_prefills_stored_values(self, qt_app) -> None:
+        settings = _make_settings()
+        settings.custom_fields = ["Rating", "Condition"]
+        rec = _make_recording(custom_fields={"Rating": "A"})
+        dlg = EditExportRecordingDialog(rec, settings)
+        assert dlg._custom_edits["Rating"].text() == "A"
+        assert dlg._custom_edits["Condition"].text() == ""
+
+    def test_save_stores_values_and_drops_empty(self, qt_app) -> None:
+        settings = _make_settings()
+        settings.custom_fields = ["Rating", "Condition"]
+        dlg = EditExportRecordingDialog(_make_recording(), settings)
+        dlg._custom_edits["Rating"].setText("  A+  ")
+        dlg._custom_edits["Condition"].setText("   ")
+        dlg._on_save()
+        result = dlg.result_recording
+        assert result is not None
+        assert result.custom_fields == {"Rating": "A+"}
+
+    def test_save_drops_unconfigured_names(self, qt_app) -> None:
+        """A value for a since-removed field is not written back."""
+        settings = _make_settings()
+        settings.custom_fields = ["Rating"]
+        rec = _make_recording(
+            custom_fields={"Rating": "A", "Old": "keep me"},
+        )
+        dlg = EditExportRecordingDialog(rec, settings)
+        dlg._on_save()
+        result = dlg.result_recording
+        assert result is not None
+        # "Old" is no longer configured, so it is not round-tripped by
+        # the dialog, but the source recording itself is untouched.
+        assert result.custom_fields == {"Rating": "A"}
+        assert rec.custom_fields == {"Rating": "A", "Old": "keep me"}
+
+    def test_custom_group_sits_before_notes(self, qt_app) -> None:
+        from PySide6.QtWidgets import QGroupBox
+
+        settings = _make_settings()
+        settings.custom_fields = ["Rating"]
+        dlg = EditExportRecordingDialog(_make_recording(), settings)
+        titles = [b.title() for b in dlg.findChildren(QGroupBox)]
+        assert titles.index("Custom Fields") < titles.index(
+            "Notes and Description"
+        )

@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -129,22 +128,15 @@ class _ExportRecordingFormDialog(QDialog):
         main_layout.addSpacing(4)
 
         # --- Archival section (editable) ---
-        archival_group = QGroupBox(self.tr("Archival Fields"))
-        archival_layout = QFormLayout(archival_group)
-        archival_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-
         rec = recording
 
         # Text fields
-        self.title_edit = QLineEdit("" if rec.title is None else rec.title)
-        self.year_edit = QLineEdit("" if rec.year is None else str(rec.year))
         self.date_edit = QLineEdit("" if rec.date is None else rec.date)
         self.venue_edit = QLineEdit("" if rec.venue is None else rec.venue)
         self.location_edit = QLineEdit("" if rec.location is None else rec.location)
         self.country_edit = QLineEdit("" if rec.country is None else rec.country)
         self.tour_edit = QLineEdit("" if rec.tour is None else rec.tour)
         self.show_edit = QLineEdit("" if rec.show is None else rec.show)
-        self.generation_edit = QLineEdit("" if rec.generation is None else rec.generation)
         self.cast_edit = QLineEdit("" if rec.cast is None else rec.cast)
         self.audio_source_edit = QLineEdit("" if rec.audio_source is None else rec.audio_source)
         self.video_source_edit = QLineEdit("" if rec.video_source is None else rec.video_source)
@@ -177,9 +169,9 @@ class _ExportRecordingFormDialog(QDialog):
         self.trade_status_edit.addItems(list(settings.trade_status_suggestions))
         self._set_combo(self.trade_status_edit, rec.trade_status or "")
 
-        # Trade Status Date — only meaningful for "NFT" (Not For Trade).
+        # NFT Date — only meaningful for "NFT" (Not For Trade).
         # A plain text field matches the dialog's existing Date field.
-        self.trade_status_date_label = QLabel(self.tr("Trade Status Date"))
+        self.trade_status_date_label = QLabel(self.tr("NFT Date"))
         self.trade_status_date_edit = QLineEdit(
             "" if rec.trade_status_date is None else rec.trade_status_date
         )
@@ -205,32 +197,82 @@ class _ExportRecordingFormDialog(QDialog):
         self.description_edit.setMaximumHeight(100)
         self.description_edit.setPlainText("" if rec.description is None else rec.description)
 
-        # Add rows
-        archival_layout.addRow(self.tr("Title"), self.title_edit)
-        archival_layout.addRow(self.tr("Year"), self.year_edit)
-        archival_layout.addRow(self.tr("Date"), self.date_edit)
-        archival_layout.addRow(self.tr("Venue"), self.venue_edit)
-        archival_layout.addRow(self.tr("Location"), self.location_edit)
-        archival_layout.addRow(self.tr("Country"), self.country_edit)
-        archival_layout.addRow(self.tr("Tour"), self.tour_edit)
-        archival_layout.addRow(self.tr("Show"), self.show_edit)
-        archival_layout.addRow(self.tr("Cast"), self.cast_edit)
-        archival_layout.addRow(self.tr("Source"), self.source_edit)
-        archival_layout.addRow(self.tr("Type"), self.type_edit)
-        archival_layout.addRow(self.tr("Generation"), self.generation_edit)
-        archival_layout.addRow(self.tr("Quality"), self.quality_edit)
-        archival_layout.addRow(self.tr("Trade Status"), self.trade_status_edit)
-        archival_layout.addRow(
-            self.trade_status_date_label, self.trade_status_date_edit,
-        )
-        archival_layout.addRow(self.tr("Trade Rule"), self.trade_rule_edit)
-        archival_layout.addRow(self.tr("Audio Source"), self.audio_source_edit)
-        archival_layout.addRow(self.tr("Video Source"), self.video_source_edit)
-        archival_layout.addRow(self.tr("Master"), self.master_edit)
-        archival_layout.addRow(self.tr("Notes"), self.notes_edit)
-        archival_layout.addRow(self.tr("Description"), self.description_edit)
+        # Editable fields, grouped for readability.
+        groups = [
+            (
+                self.tr("Identification"),
+                [
+                    (self.tr("Show"), self.show_edit),
+                    (self.tr("Date"), self.date_edit),
+                    (self.tr("Cast"), self.cast_edit),
+                ],
+            ),
+            (
+                self.tr("Place"),
+                [
+                    (self.tr("Location"), self.location_edit),
+                    (self.tr("Country"), self.country_edit),
+                    (self.tr("Venue"), self.venue_edit),
+                    (self.tr("Tour"), self.tour_edit),
+                ],
+            ),
+            (
+                self.tr("Media"),
+                [
+                    (self.tr("Type"), self.type_edit),
+                    (self.tr("Source"), self.source_edit),
+                    (self.tr("Quality"), self.quality_edit),
+                    (self.tr("Audio Source"), self.audio_source_edit),
+                    (self.tr("Video Source"), self.video_source_edit),
+                    (self.tr("Master"), self.master_edit),
+                ],
+            ),
+            (
+                self.tr("Trade"),
+                [
+                    (self.tr("Trade Status"), self.trade_status_edit),
+                    (self.trade_status_date_label, self.trade_status_date_edit),
+                    (self.tr("Trade Rule"), self.trade_rule_edit),
+                ],
+            ),
+        ]
 
-        main_layout.addWidget(archival_group)
+        for group_title, rows in groups:
+            group_box = QGroupBox(group_title)
+            group_layout = QFormLayout(group_box)
+            group_layout.setFieldGrowthPolicy(
+                QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+            )
+            for label, widget in rows:
+                group_layout.addRow(label, widget)
+            main_layout.addWidget(group_box)
+
+        # --- User-defined fields (AppSettings.custom_fields) ---
+        # One single-line field per configured name, in settings order.
+        # Stored values are prefilled even for a subset of names.
+        self._custom_edits: dict[str, QLineEdit] = {}
+        if settings.custom_fields:
+            custom_box = QGroupBox(self.tr("Custom Fields"))
+            custom_layout = QFormLayout(custom_box)
+            custom_layout.setFieldGrowthPolicy(
+                QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+            )
+            for name in settings.custom_fields:
+                edit = QLineEdit(rec.custom_fields.get(name, ""))
+                edit.setObjectName(f"customField_{name}")
+                self._custom_edits[name] = edit
+                custom_layout.addRow(name, edit)
+            main_layout.addWidget(custom_box)
+
+        # Free-form text stays outside the groups, at the end.
+        extra_box = QGroupBox(self.tr("Notes and Description"))
+        extra_layout = QFormLayout(extra_box)
+        extra_layout.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+        )
+        extra_layout.addRow(self.tr("Notes"), self.notes_edit)
+        extra_layout.addRow(self.tr("Description"), self.description_edit)
+        main_layout.addWidget(extra_box)
 
         scroll.setWidget(container)
         layout.addWidget(scroll, 1)
@@ -274,30 +316,21 @@ class _ExportRecordingFormDialog(QDialog):
 
     def _on_save(self) -> None:
         """Validate and collect fields into a new ExportRecording."""
-        year_text = self.year_edit.text().strip()
-        if year_text:
-            try:
-                year = int(year_text)
-            except ValueError:
-                QMessageBox.warning(
-                    self,
-                    self.tr("Invalid Year"),
-                    f'"{year_text}" is not a valid year. '
-                    f"Enter a whole number or leave empty.",
-                )
-                return
-        else:
-            year = None
-
         trade_status = self.trade_status_edit.currentText().strip() or None
         trade_status_date = (
             self.trade_status_date_edit.text().strip() or None
         ) if self._trade_status_is_nft() else None
+        # Only configured names are written: a value left behind by a
+        # since-removed custom field is not resurrected here, and blanks
+        # are dropped rather than stored as empty strings.
+        custom_fields: dict[str, str] = {}
+        for name, edit in self._custom_edits.items():
+            value = edit.text().strip()
+            if value:
+                custom_fields[name] = value
 
         self._result_recording = replace(
             self._recording,
-            title=self.title_edit.text().strip() or None,
-            year=year,
             date=self.date_edit.text().strip() or None,
             venue=self.venue_edit.text().strip() or None,
             location=self.location_edit.text().strip() or None,
@@ -307,7 +340,6 @@ class _ExportRecordingFormDialog(QDialog):
             cast=self.cast_edit.text().strip() or None,
             source=self.source_edit.currentText().strip() or None,
             type=self.type_edit.currentText().strip() or None,
-            generation=self.generation_edit.text().strip() or None,
             quality=self.quality_edit.currentText().strip() or None,
             trade_status=trade_status,
             trade_status_date=trade_status_date,
@@ -317,6 +349,7 @@ class _ExportRecordingFormDialog(QDialog):
             master=self.master_edit.currentText() or "Unknown",
             notes=self.notes_edit.toPlainText().strip() or None,
             description=self.description_edit.toPlainText().strip() or None,
+            custom_fields=custom_fields,
         )
         self.accept()
 

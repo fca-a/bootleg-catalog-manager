@@ -10,7 +10,7 @@ patterns.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 
 @dataclass
@@ -79,6 +79,11 @@ class ExportRecording:
     notes: str | None = None
     description: str | None = None
     cast: str | None = None
+    # User-defined field values, keyed by the custom field name declared
+    # in AppSettings.custom_fields.  Only the names configured at the
+    # time of editing are shown; removing a name from settings hides the
+    # field but leaves any stored value here untouched.
+    custom_fields: dict[str, str] = field(default_factory=dict)
 
     # --- Screenshots (auto-discovered from sidecars) ---
     screenshot_paths: list[str] = field(default_factory=list)
@@ -180,6 +185,34 @@ class ExportRecording:
     def is_multi_part(self) -> bool:
         """True when this recording spans more than one video file."""
         return len(self.parts) > 1
+
+    def to_dict(self) -> dict:
+        """Serialise to a JSON-compatible dict.
+
+        Delegates to :func:`dataclasses.asdict` so every field
+        round-trips; ``custom_fields`` is copied so the returned dict
+        never aliases the model's own mapping.
+        """
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> ExportRecording:
+        """Rebuild a recording from :meth:`to_dict` output.
+
+        Older manifests predate ``custom_fields``; a missing or
+        malformed value loads as an empty dict, and only string keys and
+        values are kept.
+        """
+        fields = dict(data)
+        raw_custom = fields.get("custom_fields")
+        if not isinstance(raw_custom, dict):
+            raw_custom = {}
+        fields["custom_fields"] = {
+            key: value
+            for key, value in raw_custom.items()
+            if isinstance(key, str) and isinstance(value, str)
+        }
+        return cls(**fields)
 
     def screenshot_part_index(self, split_default: int) -> tuple[int, ...]:
         """Return the part index of every screenshot, parallel to the list.

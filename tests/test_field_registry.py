@@ -153,18 +153,18 @@ class TestTechnicalFieldResolution:
 # ---------------------------------------------------------------------------
 
 class TestArchivalFields:
-    """All 20 archival fields must be registered correctly."""
+    """All 17 archival fields must be registered correctly."""
 
     EXPECTED = [
-        "Title", "Year", "Date", "Venue", "Location", "Country",
-        "Tour", "Show", "Cast", "Generation", "Audio Source",
+        "Date", "Venue", "Location", "Country",
+        "Tour", "Show", "Cast", "Audio Source",
         "Video Source", "Master", "Notes", "Description",
-        "Trade Status", "Trade Status Date", "Trade Rule", "Parts",
+        "Trade Status", "NFT Date", "Trade Rule", "Parts",
         "Parts Count",
     ]
 
     def test_count(self) -> None:
-        assert len(ARCHIVAL_FIELDS) == 20
+        assert len(ARCHIVAL_FIELDS) == 17
 
     def test_all_expected_present(self) -> None:
         for name in self.EXPECTED:
@@ -208,12 +208,6 @@ class TestArchivalFieldResolution:
         defaults.update(kwargs)
         return ExportRecording(**defaults)
 
-    def test_title(self) -> None:
-        assert ARCHIVAL_FIELDS["Title"].resolver(self._rec()) == "Test Title"
-
-    def test_year(self) -> None:
-        assert ARCHIVAL_FIELDS["Year"].resolver(self._rec()) == "1997"
-
     def test_date(self) -> None:
         assert ARCHIVAL_FIELDS["Date"].resolver(self._rec()) == "1997-03-15"
 
@@ -234,9 +228,6 @@ class TestArchivalFieldResolution:
 
     def test_cast(self) -> None:
         assert ARCHIVAL_FIELDS["Cast"].resolver(self._rec()) == "Flea, Anthony Kiedis"
-
-    def test_generation(self) -> None:
-        assert ARCHIVAL_FIELDS["Generation"].resolver(self._rec()) == "1st gen"
 
     def test_quality(self) -> None:
         assert ARCHIVAL_FIELDS.get("Quality") is None  # moved to SUGGESTION_FIELDS
@@ -348,15 +339,15 @@ class TestTradeStatusField:
         assert ARCHIVAL_FIELDS["Trade Status"].resolver(rec) == "NFTF"
 
     def test_trade_status_date_resolves_raw(self) -> None:
-        spec = get_field_spec("Trade Status Date")
+        spec = get_field_spec("NFT Date")
         assert spec is not None
         assert spec.category == FieldCategory.ARCHIVAL
-        assert is_archival("Trade Status Date")
+        assert is_archival("NFT Date")
 
         rec = ExportRecording(
             source_path="/x.mkv", trade_status_date="2026-12-31",
         )
-        assert ARCHIVAL_FIELDS["Trade Status Date"].resolver(rec) == (
+        assert ARCHIVAL_FIELDS["NFT Date"].resolver(rec) == (
             "2026-12-31"
         )
 
@@ -500,7 +491,7 @@ class TestUnifiedLookup:
 
     def test_total_field_count(self) -> None:
         # 11 technical + 20 archival + 3 suggestion = 34
-        assert len(ALL_FIELDS) == 34
+        assert len(ALL_FIELDS) == 31
 
     def test_get_technical(self) -> None:
         spec = get_field_spec("Duration")
@@ -549,9 +540,96 @@ class TestUnifiedLookup:
 
     def test_all_field_names(self) -> None:
         names = all_field_names()
-        assert len(names) == 34
+        assert len(names) == 31
         assert "Duration" in names
         assert "Show" in names
         assert "Cast" in names
         assert "Type" in names
         assert "Source" in names
+
+
+# ---------------------------------------------------------------------------
+# User-defined custom fields (dynamic registration)
+# ---------------------------------------------------------------------------
+
+class TestCustomFieldSpecs:
+    def test_custom_spec_is_archival(self) -> None:
+        from bootleg_catalog.core.field_registry import custom_field_specs
+
+        specs = custom_field_specs(["Rating"])
+        assert "Rating" in specs
+        assert specs["Rating"].category == FieldCategory.ARCHIVAL
+        assert specs["Rating"].display_name == "Rating"
+
+    def test_resolver_reads_recording_custom_fields(self) -> None:
+        from bootleg_catalog.core.field_registry import custom_field_specs
+
+        spec = custom_field_specs(["Rating"])["Rating"]
+        rec = ExportRecording(source_path="/x.mkv", custom_fields={"Rating": "A"})
+        assert spec.resolver(rec) == "A"
+        assert spec.resolver(ExportRecording(source_path="/y.mkv")) is None
+
+    def test_blank_and_duplicate_names_ignored(self) -> None:
+        from bootleg_catalog.core.field_registry import custom_field_specs
+
+        specs = custom_field_specs(["Rating", "", "  ", "Rating"])
+        assert list(specs) == ["Rating"]
+
+    def test_builtin_names_not_shadowed(self) -> None:
+        from bootleg_catalog.core.field_registry import custom_field_specs
+
+        specs = custom_field_specs(["Show", "Rating"])
+        assert "Show" not in specs
+        assert list(specs) == ["Rating"]
+
+    def test_all_field_specs_merges_static_then_custom(self) -> None:
+        from bootleg_catalog.core.field_registry import (
+            ALL_FIELDS,
+            all_field_specs,
+        )
+
+        merged = all_field_specs(["Rating"])
+        assert len(merged) == len(ALL_FIELDS) + 1
+        assert list(merged)[: len(ALL_FIELDS)] == list(ALL_FIELDS)
+        assert list(merged)[-1] == "Rating"
+
+    def test_get_field_spec_with_custom(self) -> None:
+        from bootleg_catalog.core.field_registry import (
+            get_field_spec_with_custom,
+        )
+
+        assert get_field_spec_with_custom("Duration") is not None
+        assert get_field_spec_with_custom("Rating", ["Rating"]) is not None
+        assert get_field_spec_with_custom("Rating", []) is None
+
+
+class TestCustomFieldResolution:
+    def test_custom_field_resolves_via_resolver(self) -> None:
+        from bootleg_catalog.core.field_registry import (
+            ArchivalFieldSpec,
+            ALL_FIELDS,
+        )
+        from bootleg_catalog.core.field_resolver import FieldResolver
+        from bootleg_catalog.models.layout_model import FieldType, LayoutElement
+
+        spec = ArchivalFieldSpec(
+            name="Rating",
+            display_name="Rating",
+            resolver=lambda r: r.custom_fields.get("Rating"),
+        )
+        # resolve_element consults the live registry, so register the
+        # name for the duration of this test only.
+        ALL_FIELDS["Rating"] = spec
+        try:
+            rec = ExportRecording(
+                source_path="/x.mkv", custom_fields={"Rating": "A+"},
+            )
+            elem = LayoutElement(
+                kind="field", content="Rating", field_type=FieldType.ARCHIVAL,
+            )
+            resolved, error = FieldResolver().resolve_element(elem, rec)
+        finally:
+            del ALL_FIELDS["Rating"]
+
+        assert error is None
+        assert resolved.text == "A+"

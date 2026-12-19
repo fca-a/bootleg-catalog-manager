@@ -134,6 +134,11 @@ class AppSettings:
     language: str = "en"
     # Last-used directory per file-dialog action (see ui.dir_memory).
     last_dirs: dict[str, str] = field(default_factory=dict)
+    # User-defined archival field names, in display order.  They appear
+    # in the Layout Designer palette and as [Name] tokens; values live
+    # per recording in ExportRecording.custom_fields.  Removing a name
+    # hides the field but leaves stored values in place.
+    custom_fields: list[str] = field(default_factory=list)
 
     # Explicit __eq__ so mutable default_factory lists are compared by value.
     def __eq__(self, other: object) -> bool:
@@ -150,6 +155,7 @@ class AppSettings:
             and self.nft_until_text == other.nft_until_text
             and self.language == other.language
             and self.last_dirs == other.last_dirs
+            and self.custom_fields == other.custom_fields
         )
 
     def to_dict(self) -> dict:
@@ -160,6 +166,7 @@ class AppSettings:
             "nft_until_text": self.nft_until_text,
             "language": self.language,
             "last_dirs": dict(self.last_dirs),
+            "custom_fields": list(self.custom_fields),
             "suggestion_lists": {
                 "type": list(self.type_suggestions),
                 "source": list(self.source_suggestions),
@@ -216,6 +223,21 @@ class AppSettings:
                 if isinstance(key, str) and isinstance(value, str)
             }
 
+        # Missing/malformed custom field names fall back to an empty list;
+        # blank and duplicate names are dropped, order is preserved.
+        raw_custom = data.get("custom_fields")
+        custom_fields: list[str] = []
+        if isinstance(raw_custom, list):
+            seen: set[str] = set()
+            for value in raw_custom:
+                if not isinstance(value, str):
+                    continue
+                name = value.strip()
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                custom_fields.append(name)
+
         return cls(
             ffmpeg_path=data.get("ffmpeg_path", ""),
             ffprobe_path=data.get("ffprobe_path", ""),
@@ -223,6 +245,7 @@ class AppSettings:
             nft_until_text=nft_until_text,
             language=language,
             last_dirs=last_dirs,
+            custom_fields=custom_fields,
             type_suggestions=type_suggestions if type_suggestions is not None else list(DEFAULT_TYPE_SUGGESTIONS),
             source_suggestions=source_suggestions if source_suggestions is not None else list(DEFAULT_SOURCE_SUGGESTIONS),
             quality_suggestions=quality_suggestions if quality_suggestions is not None else list(DEFAULT_QUALITY_SUGGESTIONS),

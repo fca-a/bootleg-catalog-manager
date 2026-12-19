@@ -34,9 +34,10 @@ support at all, recordings that would straddle a page break are found by
 a measurement pass and moved whole with ``page-break-before: always``
 (``_avoid_straddle_breaks``); the same pass moves an orphaned Show
 Header onto the page with its first recording, since Qt also ignores
-``page-break-after: avoid``.  Recording wrappers carry a 25 px bottom
-margin and screenshot tables an 8 px top margin for the spacing between
-blocks (Qt honours longhand ``margin-*`` on tables).
+``page-break-after: avoid``.  Recording wrappers carry a bottom margin of
+``PageConfig.recording_gap_px`` (default 12 px) and screenshot tables an
+8 px top margin for the spacing between blocks (Qt honours longhand
+``margin-*`` on tables).
 
 Public entry point is :func:`export_layout_pdf`, whose signature is
 unchanged.  Validation (latin-1 text, destination, screenshots) and the
@@ -50,6 +51,7 @@ import logging
 import math
 import os
 import re
+import sys
 import tempfile
 from html import escape
 from pathlib import Path
@@ -528,6 +530,33 @@ def usable_height_px(page_config: PageConfig) -> int:
 
 _FONT_FILE_SUFFIXES = {".ttf", ".otf", ".ttc"}
 
+# Name fragments that identify an inherently heavy face.  Requesting
+# font-weight:bold on one of these makes Qt synthesise a second bold on
+# an already-black face, which renders far heavier than intended.
+_HEAVY_FONT_MARKERS = ("black", "heavy", "ultra", "extrabold", "extrab")
+
+
+def _is_heavy_font(family: str | None) -> bool:
+    """True when *family* is already a bold/heavy face.
+
+    Matches by name fragment (``Segoe UI Black``, ``Arial Black``,
+    ``Inter ExtraBold``) or by Qt reporting the resolved face as bold
+    (a "Black" style is reported bold even though ``QFont.bold()`` is
+    False).  Never raises: font queries need a GUI application.
+    """
+    if not family:
+        return False
+    lowered = family.lower()
+    if any(marker in lowered for marker in _HEAVY_FONT_MARKERS):
+        return True
+    try:
+        from PySide6.QtGui import QFont, QFontInfo
+
+        return bool(QFontInfo(QFont(family)).bold())
+    except Exception:  # pragma: no cover - defensive: no font database
+        return False
+
+
 
 def _load_font(value: str | None) -> str:
     """Return a Qt-usable font family, registering a font FILE if given.
@@ -537,20 +566,30 @@ def _load_font(value: str | None) -> str:
     path to a ``.ttf``/``.otf``/``.ttc`` file, the file is registered with
     the application font database and its real family name is returned so
     ``QFont``/CSS can reference it.  ``None`` falls back to Helvetica.
+
+    Font-file loading is Windows-only.  Windows is where a user is likely
+    to point the setting at a specific ``.ttf`` (e.g. a Segoe UI face
+    under ``C:\\Windows\\Fonts``); on macOS/Linux the same setting is a
+    plain family name that Qt already resolves through the system font
+    database, so we skip the file read entirely.  Gating it here means a
+    cross-platform config never attempts to open a ``C:\\Windows`` path
+    (which would fail and, worse, could crash if the font database is not
+    yet up) — the family name is simply returned unchanged.
     """
     if not value:
         return "Helvetica"
-    path = Path(value)
-    if path.suffix.lower() in _FONT_FILE_SUFFIXES and path.is_file():
-        # Registering a font requires a live QGuiApplication: adding it
-        # before Qt's font database exists crashes the process.
-        _ensure_gui_application()
-        from PySide6.QtGui import QFontDatabase
+    if sys.platform == "win32":
+        path = Path(value)
+        if path.suffix.lower() in _FONT_FILE_SUFFIXES and path.is_file():
+            # Registering a font requires a live QGuiApplication: adding it
+            # before Qt's font database exists crashes the process.
+            _ensure_gui_application()
+            from PySide6.QtGui import QFontDatabase
 
-        font_id = QFontDatabase.addApplicationFont(str(path))
-        families = QFontDatabase.applicationFontFamilies(font_id)
-        if families:
-            return families[0]
+            font_id = QFontDatabase.addApplicationFont(str(path))
+            families = QFontDatabase.applicationFontFamilies(font_id)
+            if families:
+                return families[0]
     return value
 
 # Preview visual constants (kept identical so the PDF matches).
@@ -749,6 +788,9 @@ def build_document_html(
     body_bg = _valid_hex(page_config.text_background_color)
     header_bg = _valid_hex(page_config.show_header_background_color)
     content_w_px = usable_width_px(page_config)
+    # Inter-recording gap: the wrapper's bottom margin in the PDF, and
+    # the spacer between recordings in the Preview — one shared value.
+    recording_gap_px = page_config.recording_gap_px
 
     body: list[str] = []
 
@@ -791,9 +833,22 @@ def build_document_html(
         # Qt ignores the value, so the measurement pass below actually
         # enforces it (see _avoid_straddle_breaks).
         last_header_idx = len(section.header_lines) - 1
+        # A heavy face is already bold: adding font-weight:bold makes Qt
+        # synthesise a second emboldening pass and the title renders much
+        # heavier than the configured face.  Skip the weight in that case.
+        header_is_heavy = _is_heavy_font(header_font)
         for line_idx, line in enumerate(section.header_lines):
             spans = _line_spans(line, highlight=False)
-            bold_css = "font-weight:bold;" if line_idx == last_header_idx else ""
+            # Never double-bold: if the spans already carry <b>/font-weight,
+            # the div must not add its own weight on top.
+            spans_already_bold = "<b>" in spans or "font-weight" in spans
+            bold_css = (
+                "font-weight:bold;"
+                if line_idx == last_header_idx
+                and not header_is_heavy
+                and not spans_already_bold
+                else ""
+            )
             div_html = (
                 f'<div style="margin:0; padding:0; '
                 f'page-break-after: avoid; '
@@ -858,20 +913,17 @@ def build_document_html(
                 # honours it on <table> — so a recording can no longer
                 # be split across a page break.  (A recording taller
                 # than one page is still split by Qt; avoid only moves
-                # whole recordings.)  The 25 px bottom margin is the
-                # gap between consecutive recordings (Qt honours
-                # longhand margin-* on tables).
+                # whole recordings.)  The bottom margin is the gap
+                # between consecutive recordings, driven by
+                # PageConfig.recording_gap_px (Qt honours longhand
+                # margin-* on tables).  The Preview uses the same value
+                # so both views agree.
                 # border/cellspacing/cellpadding="0": Qt's table
                 # defaults (cellSpacing=2) inset the cell 2 px right
                 # and down, which misaligned body text and screenshots
                 # against the header/footer margins — the same
                 # zero-spacing attrs the screenshot rows already use.
-                body.append(
-                    '<table width="100%" border="0" cellspacing="0" '
-                    'cellpadding="0" style="page-break-inside: avoid; '
-                    'margin-bottom:25px;">'
-                    "<tr><td>"
-                )
+                body.append(_avoid_marker(recording_gap_px) + "<tr><td>")
                 body.extend(rec_body)
                 body.append("</td></tr></table>")
 
@@ -1065,9 +1117,37 @@ def _make_text_document(
 # (_HEADER_MARKER).  The wrapper also carries border/cellspacing/
 # cellpadding="0" so Qt's default 2 px cell spacing cannot inset the
 # body against the chrome margins.
-_AVOID_MARKER = (
-    '<table width="100%" border="0" cellspacing="0" cellpadding="0" '
-    'style="page-break-inside: avoid; margin-bottom:25px;">'
+#
+# The bottom margin is the configured inter-recording gap, so the marker
+# is built per document instead of being a module constant.
+_DEFAULT_RECORDING_GAP_PX = 12
+
+
+def _avoid_marker(margin_bottom_px: int | None = None) -> str:
+    """Return the recording-wrapper opening tag for a given gap.
+
+    ``margin_bottom_px=None`` yields the default-gap tag, which is what
+    callers that only *count* wrappers (pagination bookkeeping) need: a
+    document built from a default ``PageConfig`` contains exactly this
+    markup.
+    """
+    gap = (
+        _DEFAULT_RECORDING_GAP_PX
+        if margin_bottom_px is None
+        else int(margin_bottom_px)
+    )
+    return (
+        '<table width="100%" border="0" cellspacing="0" cellpadding="0" '
+        f'style="page-break-inside: avoid; margin-bottom:{gap}px;">'
+    )
+
+
+_AVOID_MARKER = _avoid_marker()
+# Same tag with the gap left open: wrapper markup carries whatever
+# ``recording_gap_px`` the layout configures, so the measurement pass
+# must not key on one literal margin.
+_AVOID_MARKER_RE = re.compile(
+    re.escape(_avoid_marker(0)).replace(r"0px", r"\d+px")
 )
 # The forced page break is not a CSS property: the pass inserts a
 # [[PAGE_BREAK]] sentinel paragraph BEFORE the target's opening table,
@@ -1166,12 +1246,18 @@ def _marker_items(html: str) -> list[tuple[str, int, int]]:
     measurement pass keys breaks on).  *html* must be BASE markup —
     forced markers embed the base marker as a prefix and would
     double-count.
+
+    Recording wrappers are matched by their fixed attributes plus the
+    ``margin-bottom:<gap>px`` style, so any configured
+    ``PageConfig.recording_gap_px`` is found without the caller having
+    to pass the page config down.
     """
     items: list[tuple[str, int, int]] = []
     cursor = 0
     wrapper_i = header_i = mark_i = 0
     while True:
-        wpos = html.find(_AVOID_MARKER, cursor)
+        match = _AVOID_MARKER_RE.search(html, cursor)
+        wpos = -1 if match is None else match.start()
         hpos = html.find(_HEADER_MARKER, cursor)
         mpos = html.find(_DIVIDER_MARKER, cursor)
         candidates = [
@@ -1291,7 +1377,7 @@ def _apply_breaks(
     return _apply_pagination(html, wrapper_breaks, header_breaks)
 
 
-def _wrapper_extents(doc) -> list[tuple[float, float]]:
+def _wrapper_extents(doc, gap_px: int | None = None) -> list[tuple[float, float]]:
     """Extents of every root-level 1x1 recording wrapper in *doc*.
 
     Uses the wrapper's own frame geometry (``frameBoundingRect``) so
@@ -1301,9 +1387,13 @@ def _wrapper_extents(doc) -> list[tuple[float, float]]:
 
     Background ``<table>``s (header/body grey blocks) and divider mark
     tables are also 1x1 root-level tables, but their bottom margin is
-    small (4 px / 10 px).  Recording wrappers carry ``margin-bottom:25px``.
-    Skip the other tables so the wrapper inventory matches
-    ``html.count(_AVOID_MARKER)``.
+    small and fixed (4 px / 10 px).  Recording wrappers carry exactly the
+    configured ``margin-bottom:<gap>px``, so a table whose bottom margin
+    is that value IS a wrapper.  ``gap_px=None`` means "whatever the
+    document was built with" and falls back to any margin large enough
+    not to be a background block — the gap can legitimately be 0, so the
+    margin alone cannot distinguish wrappers in that case; callers that
+    care pass the configured value.
     """
     from PySide6.QtGui import QTextTable
 
@@ -1315,7 +1405,10 @@ def _wrapper_extents(doc) -> list[tuple[float, float]]:
         if frame.rows() != 1 or frame.columns() != 1:
             continue
         margin = float(frame.frameFormat().bottomMargin())
-        if margin < 20.0:
+        if gap_px is None:
+            if margin < 20.0:
+                continue  # background/divider table, not a recording wrapper
+        elif not math.isclose(margin, float(gap_px), abs_tol=0.01):
             continue  # background/divider table, not a recording wrapper
         rect = layout.frameBoundingRect(frame)
         extents.append((float(rect.top()), float(rect.bottom()) - margin))
@@ -1345,13 +1438,14 @@ def _measure_layout(
         doc = _make_text_document(
             html, page_config, page_height, keep_markers=True,
         )
-        wrappers = _wrapper_extents(doc)
+        gap = page_config.recording_gap_px
+        wrappers = _wrapper_extents(doc, gap)
 
         continuous_html = html.replace(_PAGE_BREAK_MARKER, "")
         continuous_doc = _make_text_document(
             continuous_html, page_config, _MEASURE_CONTINUOUS_HEIGHT_PX,
         )
-        continuous = _wrapper_extents(continuous_doc)
+        continuous = _wrapper_extents(continuous_doc, gap)
         wrapper_heights: list[float] = []
         for index, (top, bottom) in enumerate(wrappers):
             if index < len(continuous):
@@ -1784,7 +1878,7 @@ def _avoid_straddle_breaks(
     passes the reduced height left below a header band); when ``None``
     the full usable height is used.
     """
-    wrapper_total = html.count(_AVOID_MARKER)
+    wrapper_total = len(_AVOID_MARKER_RE.findall(html))
     header_total = html.count(_HEADER_MARKER)
     mark_total = html.count(_DIVIDER_MARKER)
     if wrapper_total == 0 and header_total == 0 and mark_total == 0:
@@ -1834,9 +1928,9 @@ def _avoid_straddle_breaks(
 
     def _add_earliest(measure, new_wrappers, new_headers, new_marks) -> None:
         # Greedy: add only ONE defect per pass.  Adding all straddles at
-        # once lets the cascade accumulate ~100 breaks before pruning can
-        # run (see the 136-wrapper FCA case); adding one break per pass
-        # re-measures the shifted layout first.
+        # once lets the cascade accumulate many breaks before pruning can
+        # run (observed with a large synthetic layout); adding one break
+        # per pass re-measures the shifted layout first.
         if new_wrappers:
             wrapper_breaks.add(
                 min(new_wrappers, key=lambda i: measure.wrappers[i][0])

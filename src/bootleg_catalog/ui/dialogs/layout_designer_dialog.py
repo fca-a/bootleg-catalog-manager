@@ -42,6 +42,7 @@ from bootleg_catalog.core.field_registry import (
     ARCHIVAL_FIELDS,
     SUGGESTION_FIELDS,
     TECHNICAL_FIELDS,
+    custom_field_specs,
 )
 from bootleg_catalog.core.layout_manager import LayoutManager
 from bootleg_catalog.core.layout_resolver import LayoutResolver
@@ -70,14 +71,25 @@ from bootleg_catalog.ui.widgets.layout_editor_view import (
 # ---------------------------------------------------------------------------
 
 def _make_sample_recordings() -> list[ExportRecording]:
-    """Create two sample recordings for the live preview."""
+    """Create the live-preview sample: one VIDEO and one AUDIO recording.
+
+    These are SAMPLE ROWS for the Layout Designer's live preview, not
+    application logic: the show, performers and dates below are fictional
+    placeholder content chosen to look like a realistic archival entry
+    (long cast/notes lines wrap, which exercises the layout).  Nothing
+    here is consulted when a real export runs — the exporter renders
+    whatever the user's document contains.  The audio entry sets
+    ``is_audio`` so the preview renders the Audio Body template rather
+    than the Video Body one.
+    """
     return [
+        # --- VIDEO: Berlin, 10 July 1997, audience shot ---
         ExportRecording(
-            source_path="C:/media/bootleg-show1.mkv",
-            extension=".mkv",
+            source_path="C:/media/bootleg-alegria-1997-07-10-berlin.mov",
+            extension=".mov",
             file_size=4_500_000_000,
-            duration=7320.0,
-            container_format="matroska,webm",
+            duration=3703.0,  # 1:01:43
+            container_format="mov,mp4,m4a,3gp,3g2,mj2",
             video_codec="h264",
             video_width=1920,
             video_height=1080,
@@ -86,48 +98,46 @@ def _make_sample_recordings() -> list[ExportRecording]:
             audio_channels=2,
             audio_sample_rate=48000,
             audio_bitrate=320000,
-            title="Tokyo Night Live",
-            year=2024,
-            date="2024-03-15",
-            venue="Nippon Budokan",
-            location="Tokyo",
-            country="Japan",
-            tour="World Tour 2024",
-            show="Tokyo 2024",
-            source="Audience recording",
-            type="Bootleg",
-            quality="Very Good",
-            master="No",
-            notes="Excellent audience capture",
+            title="Alegría",
+            year=1997,
+            date="1997-07-10",
+            venue="Grand Chapiteau",
+            location="Berlin",
+            country="GER",
+            show="Alegría",
+            source="Audience",
+            type="Video",
+            quality="A+",
+            master="Unknown",
+            notes="Pro-shot quality audience recording; full show.",
             screenshot_paths=[],
         ),
+        # --- AUDIO: Santa Monica, October 1994, soundboard ---
         ExportRecording(
-            source_path="C:/media/bootleg-show2.mkv",
-            extension=".mkv",
-            file_size=3_200_000_000,
-            duration=6480.0,
-            container_format="matroska,webm",
-            video_codec="h264",
-            video_width=1280,
-            video_height=720,
-            frame_rate=25.0,
-            audio_codec="mp3",
+            source_path="C:/media/bootleg-alegria-1994-10-santa-monica.flac",
+            extension=".flac",
+            is_audio=True,
+            file_size=165_466_112,  # ~157.8 MB
+            duration=3480.0,
+            container_format="flac",
+            audio_codec="flac",
             audio_channels=2,
             audio_sample_rate=44100,
-            audio_bitrate=256000,
-            title="Oslo Acoustic Set",
-            year=2024,
-            date="2024-06-20",
-            venue="Rockefeller",
-            location="Oslo",
-            country="Norway",
-            tour="European Leg",
-            show="Tokyo 2024",
+            title="Alegría",
+            year=1994,
+            date="1994-10",
+            venue="Santa Monica",
+            location="Santa Monica",
+            country="USA",
+            show="Alegría",
             source="Soundboard",
-            type="Soundboard",
-            quality="Excellent",
-            master="Yes",
-            notes="Direct soundboard feed",
+            type="Audio",
+            quality="A+",
+            master="Unknown",
+            cast=(
+                "Singers: Francesca Gagnon (White), "
+                "Isabelle Corradi (Black)"
+            ),
             screenshot_paths=[],
         ),
     ]
@@ -267,7 +277,7 @@ class LayoutDesignerDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
 
         # Technical fields
-        tech_group = QGroupBox("Technical {…}")
+        tech_group = QGroupBox(self.tr("Technical {…}"))
         tech_layout = QVBoxLayout(tech_group)
         self._tech_list = QListWidget()
         for spec in TECHNICAL_FIELDS.values():
@@ -279,12 +289,16 @@ class LayoutDesignerDialog(QDialog):
         layout.addWidget(tech_group)
 
         # Archival fields (archival + suggestion)
-        arch_group = QGroupBox("Archival […]")
+        arch_group = QGroupBox(self.tr("Archival […]"))
         arch_layout = QVBoxLayout(arch_group)
         self._arch_list = QListWidget()
         for spec in ARCHIVAL_FIELDS.values():
             self._arch_list.addItem(spec.display_name)
         for spec in SUGGESTION_FIELDS.values():
+            self._arch_list.addItem(spec.display_name)
+        # User-defined fields (AppSettings.custom_fields) appear last so
+        # the built-in names keep a stable position in the palette.
+        for spec in custom_field_specs().values():
             self._arch_list.addItem(spec.display_name)
         self._arch_list.itemDoubleClicked.connect(
             lambda item: self._insert_field(item.text(), technical=False)
@@ -346,7 +360,7 @@ class LayoutDesignerDialog(QDialog):
         page_layout.setContentsMargins(0, 0, 0, 0)
 
         # --- Show Header section (fixed minimum height) ---
-        page_layout.addWidget(self._make_section_label("Show Header"))
+        page_layout.addWidget(self._make_section_label(self.tr("Show Header")))
         self._show_header_edit = LayoutEditorView(self._page)
         self._show_header_edit.setPlainText(
             format_layout_lines(self._input_layout.show_header)
@@ -529,6 +543,9 @@ class LayoutDesignerDialog(QDialog):
         row.addWidget(self._highlight_btn)
         self._highlight_swatch = QLabel(bar)
         self._highlight_swatch.setObjectName("highlightSwatch")
+        self._highlight_swatch.setToolTip(
+            self.tr("Click to choose a color, right-click to clear")
+        )
         self._set_swatch_color(self._highlight_swatch, self._highlight_default)
         row.addWidget(self._highlight_swatch)
 
@@ -539,6 +556,9 @@ class LayoutDesignerDialog(QDialog):
         row.addWidget(self._colour_btn)
         self._colour_swatch = QLabel(bar)
         self._colour_swatch.setObjectName("textColourSwatch")
+        self._colour_swatch.setToolTip(
+            self.tr("Click to choose a color, right-click to clear")
+        )
         self._set_swatch_color(self._colour_swatch, self._colour_last)
         row.addWidget(self._colour_swatch)
 
@@ -971,7 +991,10 @@ class PageSetupDialog(QDialog):
 
         layout = QVBoxLayout(self)
 
-        # --- Page size ---
+        # --- Page: size, orientation, margins ---
+        page_box = QGroupBox(self.tr("Page"))
+        page_layout = QVBoxLayout(page_box)
+
         size_row = QHBoxLayout()
         size_row.addWidget(QLabel(self.tr("Page Size:")))
         self._size_combo = QComboBox(self)
@@ -979,9 +1002,9 @@ class PageSetupDialog(QDialog):
         self._size_combo.addItems(["A4", "Letter", "A3"])
         self._size_combo.setCurrentText(page_config.page_size)
         size_row.addWidget(self._size_combo)
-        layout.addLayout(size_row)
+        size_row.addStretch()
+        page_layout.addLayout(size_row)
 
-        # --- Orientation ---
         orient_row = QHBoxLayout()
         orient_row.addWidget(QLabel(self.tr("Orientation:")))
         self._orientation_combo = QComboBox(self)
@@ -989,9 +1012,9 @@ class PageSetupDialog(QDialog):
         self._orientation_combo.addItems(["Portrait", "Landscape"])
         self._orientation_combo.setCurrentText(page_config.orientation.capitalize())
         orient_row.addWidget(self._orientation_combo)
-        layout.addLayout(orient_row)
+        orient_row.addStretch()
+        page_layout.addLayout(orient_row)
 
-        # --- Margins (mm) ---
         margins_box = QGroupBox(self.tr("Margins (mm)"))
         margins_layout = QGridLayout(margins_box)
         effective = page_config.effective_margins_mm()
@@ -999,7 +1022,7 @@ class PageSetupDialog(QDialog):
         for row, (side, value) in enumerate(
             zip(("top", "right", "bottom", "left"), effective)
         ):
-            margins_layout.addWidget(QLabel(side.capitalize() + ":"), row, 0)
+            margins_layout.addWidget(QLabel(self.tr(side.capitalize()) + ":"), row, 0)
             spin = QDoubleSpinBox(self)
             spin.setObjectName(f"margin{side.capitalize()}Spin")
             spin.setRange(0.0, 50.0)
@@ -1008,12 +1031,13 @@ class PageSetupDialog(QDialog):
             spin.setValue(value)
             self._margin_spins[side] = spin
             margins_layout.addWidget(spin, row, 1)
-        layout.addWidget(margins_box)
+        page_layout.addWidget(margins_box)
 
         reset_btn = QPushButton(self.tr("Reset margins to uniform"))
         reset_btn.setObjectName("resetMarginsButton")
         reset_btn.clicked.connect(self._on_reset_margins)
-        layout.addWidget(reset_btn)
+        page_layout.addWidget(reset_btn)
+        layout.addWidget(page_box)
 
         # --- Fonts ---
         # QFontComboBox lists the fonts installed on this machine (no
@@ -1075,6 +1099,8 @@ class PageSetupDialog(QDialog):
         layout.addWidget(fonts_box)
 
         # --- Grouping ---
+        grouping_box = QGroupBox(self.tr("Grouping"))
+        grouping_layout = QVBoxLayout(grouping_box)
         self._separate_audio_video_check = QCheckBox(
             self.tr("Separate audio and video recordings")
         )
@@ -1082,7 +1108,24 @@ class PageSetupDialog(QDialog):
         self._separate_audio_video_check.setChecked(
             bool(page_config.separate_audio_video)
         )
-        layout.addWidget(self._separate_audio_video_check)
+        grouping_layout.addWidget(self._separate_audio_video_check)
+
+        # Gap between consecutive recordings.  One value drives the
+        # PDF wrapper margin and the Preview spacer, so the two views
+        # stay in step.
+        gap_row = QHBoxLayout()
+        gap_row.addWidget(QLabel(self.tr("Recording gap (px)")))
+        self._recording_gap_spin = QSpinBox()
+        self._recording_gap_spin.setObjectName("recordingGapSpin")
+        self._recording_gap_spin.setRange(0, 200)
+        self._recording_gap_spin.setSingleStep(2)
+        self._recording_gap_spin.setValue(
+            max(0, int(page_config.recording_gap_px))
+        )
+        gap_row.addWidget(self._recording_gap_spin)
+        gap_row.addStretch(1)
+        grouping_layout.addLayout(gap_row)
+        layout.addWidget(grouping_box)
 
         # --- Screenshots ---
         # Sizing for inline [Screenshot:N] blocks, shared by the preview
@@ -1146,6 +1189,9 @@ class PageSetupDialog(QDialog):
         shots_layout.addWidget(QLabel(self.tr("Border colour:")), 6, 0)
         self._shot_border_colour_button = QPushButton(self)
         self._shot_border_colour_button.setObjectName("shotBorderColourButton")
+        self._shot_border_colour_button.setToolTip(
+            self.tr("Click to choose a color, right-click to clear")
+        )
         self._update_shot_border_swatch()
         self._shot_border_colour_button.clicked.connect(
             self._on_shot_border_colour_clicked
@@ -1191,16 +1237,19 @@ class PageSetupDialog(QDialog):
         }
         self._bg_buttons: dict[str, QPushButton] = {}
         for row, (key, label_text, object_name) in enumerate((
-            ("page", "Page background", "pageBackgroundButton"),
-            ("header", "Header background", "headerBackgroundButton"),
-            ("footer", "Footer background", "footerBackgroundButton"),
-            ("text", "Text background", "textBackgroundButton"),
-            ("show_header", "Show header background", "showHeaderBackgroundButton"),
-            ("screenshot", "Screenshot background", "screenshotBackgroundButton"),
+            ("page", self.tr("Page background"), "pageBackgroundButton"),
+            ("header", self.tr("Header background"), "headerBackgroundButton"),
+            ("footer", self.tr("Footer background"), "footerBackgroundButton"),
+            ("text", self.tr("Text background"), "textBackgroundButton"),
+            ("show_header", self.tr("Show header background"), "showHeaderBackgroundButton"),
+            ("screenshot", self.tr("Screenshot background"), "screenshotBackgroundButton"),
         )):
             bg_layout.addWidget(QLabel(label_text + ":"), row, 0)
             button = QPushButton(self)
             button.setObjectName(object_name)
+            button.setToolTip(
+                self.tr("Click to choose a color, right-click to clear")
+            )
             button.clicked.connect(
                 lambda _checked=False, k=key: self._on_bg_clicked(k)
             )
@@ -1345,6 +1394,7 @@ class PageSetupDialog(QDialog):
             separate_audio_video=(
                 self._separate_audio_video_check.isChecked()
             ),
+            recording_gap_px=self._recording_gap_spin.value(),
         )
         self._result_screenshot_config = replace(
             self._initial_screenshots,

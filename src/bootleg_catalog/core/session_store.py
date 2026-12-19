@@ -397,7 +397,10 @@ def _session_from_manifest(
             fields["screenshot_splits"] = tuple(raw_splits)
         elif raw_splits is None:
             fields["screenshot_splits"] = None
-        recordings.append(ExportRecording(**fields))
+        # Manifests written before user-defined fields have no
+        # ``custom_fields`` key; ExportRecording.from_dict() fills the
+        # empty default and drops non-string entries.
+        recordings.append(ExportRecording.from_dict(fields))
 
     display_name = manifest.get("display_name", "")
     if not isinstance(display_name, str):

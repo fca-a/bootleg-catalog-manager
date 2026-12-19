@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
 
 from bootleg_catalog.core.field_resolver import ResolvedElement, ResolvedLine
 from bootleg_catalog.core.layout_pdf_exporter import (
+    _is_heavy_font,
     _load_font,
     resolve_logo_slot,
     resolve_text_slot,
@@ -111,15 +112,20 @@ def _mm_to_px(mm: float) -> float:
 
 
 def _estimate_height_px(text: str, font: QFont, content_width_px: int) -> int:
-    """Rough rendered height of *text* in *font* wrapped to the content width.
+    """Rendered height of *text* in *font* wrapped to the content width.
 
-    Approximation for pagination only: a ceil division of the text's
-    advance width by the content width estimates the wrapped row count.
+    A ceil division of the text's advance width by the content width
+    gives the wrapped row count.  No extra padding is added: a plain
+    ``wordWrap`` QLabel at a fixed width reports exactly
+    ``rows * QFontMetrics.height()``, and the rich-text block wrapper
+    (``_block_bg_wrap``) adds nothing either because Qt ignores
+    div/span padding.  Adding even a couple of pixels per line used to
+    accumulate into a visible blank band at the bottom of every page.
     """
     metrics = QFontMetrics(font)
     advance = metrics.horizontalAdvance(text) or 1
     rows = max(1, (advance + content_width_px - 1) // max(1, content_width_px))
-    return rows * metrics.height() + 2
+    return rows * metrics.height()
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +184,9 @@ _AUTO_ZOOM_MIN_SCALE = 0.5   # below this, Fit Width is unreadably small
 _CUSTOM_MIN_PCT = 25
 _CUSTOM_MAX_PCT = 200
 _CUSTOM_STEP_PCT = 5
-_RECORDING_GAP_PX = 4         # spacer between recordings (at 100%)
+# Default spacer between recordings at 100%, used only when no page
+# config is available; the live value is PageConfig.recording_gap_px.
+_RECORDING_GAP_PX = 12
 _ROW_GAP_PX = 4               # accounted below each flowed content item
 _CHROME_MISSING_COLOR = "#9CA3AF"  # "missing logo" placeholder
 _CHROME_MISSING_FONT_PT = 8.0      # placeholder size, scaled like other chrome
@@ -556,6 +564,9 @@ class PreviewWidget(QWidget):
         super().__init__(parent)
         self._document: ResolvedExportDocument | None = None
         self._page_config = page_config if page_config is not None else PageConfig()
+        # Set from the document's page config on every rebuild; the seed
+        # keeps the attribute defined for a widget that never rebuilds.
+        self._recording_gap_px = self._page_config.recording_gap_px
         self._auto_zoom_fallback = auto_zoom_fallback
         self._auto_zoom_applied = False
         self._user_chose_zoom = False
@@ -891,7 +902,13 @@ class PreviewWidget(QWidget):
         self._show_header_background = _valid_hex(
             bg_config.show_header_background_color
         )
+        # Inter-recording gap: the same PageConfig value the PDF uses as
+        # the wrapper's bottom margin, so Preview and PDF agree.
+        self._recording_gap_px = max(0, int(bg_config.recording_gap_px))
         self._body_font_family = bg_config.body_font or ""
+        # Keep the effective page config for the flow helpers (they run
+        # in _measure_content, outside this method's scope).
+        self._flow_page_config = bg_config
 
         # Phase A: widget-free pagination.
         self._header_metrics = (
@@ -943,16 +960,27 @@ class PreviewWidget(QWidget):
             emit_marks(next_recording_index)
 
             # Show header lines; the last one reads as the section title.
+            # Use the configured header font (not the default family) so
+            # the Preview matches the PDF, and apply the SAME heavy-face
+            # rule the PDF uses: a face Qt already reports as bold must
+            # not get setBold(True), or it double-emboldens and reads
+            # far heavier than configured.
+            header_family = _load_font(
+                self._flow_page_config.header_font
+                or self._flow_page_config.body_font
+            )
+            header_is_heavy = _is_heavy_font(header_family)
             for line_idx, line in enumerate(section.header_lines):
                 font = _make_qfont(None, fallback_size=13, scale=scale)
-                if line_idx == len(section.header_lines) - 1:
+                font.setFamily(header_family)
+                if line_idx == len(section.header_lines) - 1 and not header_is_heavy:
                     font.setBold(True)
                 self._flow_line(line, font, self._show_header_background)
 
             # Recordings
             for rec_idx, resolved_rec in enumerate(section.recordings):
                 if rec_idx > 0:
-                    self._flow_spacer(_RECORDING_GAP_PX)
+                    self._flow_spacer(self._recording_gap_px)
                 # Marks inside a show render between recordings.
                 emit_marks(next_recording_index)
                 global_rec_idx = next_recording_index
@@ -1019,6 +1047,11 @@ class PreviewWidget(QWidget):
         shadow.setColor(QColor(0, 0, 0, 35))
         page.setGraphicsEffect(shadow)
         page_layout = QVBoxLayout(page)
+        # Match the pagination cursor's inter-item gap.  _ROW_GAP_PX is
+        # what the flow charges after every item and before a page break,
+        # so the rendered spacing must be the same value or the preview
+        # would silently draw more (or less) space than it measured.
+        page_layout.setSpacing(_ROW_GAP_PX)
         # Qt order is left, top, right, bottom.  The top is the measured
         # content top, raised to clear an oversized header band.
         page_layout.setContentsMargins(
@@ -1221,25 +1254,28 @@ class PreviewWidget(QWidget):
         text = "".join(elem.text for elem in line.elements)
         if font is None:
             font = _line_font(line, scale=self._scale)
-        height = _estimate_height_px(text, font, self._content_w)
-        # A full-width block div (padding: 8px 12px; margin: 4px 0) grows
-        # the line box beyond the font metrics — whether it comes from a
-        # full-line highlight or the global block background.
-        if _full_line_highlight(line) is not None or bg_hex:
-            height += 24  # 8px padding + 4px margin, top and bottom
-        elif any(
-            elem.style is not None
-            and _valid_hex(getattr(elem.style, "highlight_color", None))
-            for elem in line.elements
-        ):
-            # Inline block-style highlight spans only grow the line box
-            # a little beyond the font metrics.  The estimate is
-            # approximate, so add the block's vertical footprint to keep
-            # the pagination cursor advancing correctly.
-            height += 12  # 4px padding + 2px margin, top and bottom
+        height = self._estimate_line_height(line, font)
         self._ensure_room(height)
         self._current_layout.ops.append(("line", line, font, bg_hex))
         self._cursor += height + _ROW_GAP_PX
+
+    def _estimate_line_height(self, line: ResolvedLine, font: QFont) -> int:
+        """Measured height of one text line, as the flow cursor charges it.
+
+        No block-background padding is added.  The ``<div
+        style="padding:8px 12px; margin:4px 0">`` wrapper (_block_bg_wrap)
+        and the inline highlight ``<span>`` are both drawn INSIDE the label
+        as rich text, and Qt's rich-text layout ignores div/span padding and
+        margin, so they add NO height to the rendered label (verified with a
+        fixed-width QLabel).  A previous version reserved a flat +24 px
+        (block) / +12 px (inline highlight) per line, which over-charged
+        every page by ~26 px per line: pagination believed a page was full
+        after roughly half the lines it could really hold, leaving a huge
+        blank band at the bottom of every page of a block-background
+        document.
+        """
+        text = "".join(elem.text for elem in line.elements)
+        return _estimate_height_px(text, font, self._content_w)
 
     def _evict_cache(
         self,
@@ -1546,7 +1582,10 @@ class PreviewWidget(QWidget):
         )
         font.setFamily(_load_font(page_config.body_font))
         bg_hex = self._show_header_background or "#CCCCCC"
-        height = _estimate_height_px(mark.text, font, self._content_w) + 24
+        # The divider renders with a QLabel STYLESHEET "padding: 8px 12px"
+        # (unlike the block-bg div, which Qt ignores), so its rendered
+        # height is the text plus 8px top + 8px bottom = 16px.
+        height = _estimate_height_px(mark.text, font, self._content_w) + 16
         self._ensure_room(height)
         self._current_layout.ops.append(
             ("divider", mark.text, font, bg_hex, color)

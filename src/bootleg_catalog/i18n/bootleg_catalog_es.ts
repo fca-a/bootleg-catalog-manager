@@ -28,10 +28,40 @@ Los archivos multimedia permanecen en el disco. El catálogo solo almacena refer
 <context>
     <name>AddMediaSourceDialog</name>
     <message>
-        <location filename="../ui/export_preview_window.py" line="115"/>
+        <location filename="../ui/export_preview_window.py" line="146"/>
         <source>Add %1 recording</source>
         <extracomment>File-dialog filter for &quot;+ Add Audio Recording…&quot; single-file mode (mirrors the video filter on _on_add_recording&apos;s picker).</extracomment>
         <translation>Añadir grabación de %1</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="151"/>
+        <source>Add a video recording from a single file, a rip folder, or multiple rip folders.</source>
+        <translation>Agrega una grabación de video desde un solo archivo, una carpeta de extracción o varias carpetas de extracción.</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="156"/>
+        <source>Add an audio recording from a single file or a folder.</source>
+        <translation>Agrega una grabación de audio desde un solo archivo o una carpeta.</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="162"/>
+        <source>Single file…</source>
+        <translation>Un solo archivo…</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="166"/>
+        <source>Rip Folder…</source>
+        <translation>Carpeta de extracción…</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="166"/>
+        <source>Folder…</source>
+        <translation>Carpeta…</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="175"/>
+        <source>Multi-Part Rip…</source>
+        <translation>Extracción en varias partes…</translation>
     </message>
 </context>
 <context>
@@ -46,186 +76,226 @@ Los archivos multimedia permanecen en el disco. El catálogo solo almacena refer
         <source>The two parts report different values. Choose which part to use.</source>
         <translation>Las dos partes informan valores diferentes. Elija qué parte usar.</translation>
     </message>
+    <message>
+        <location filename="../ui/dialogs/divergence_resolution_dialog.py" line="78"/>
+        <source>Part A: %1</source>
+        <translation>Parte A: %1</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/divergence_resolution_dialog.py" line="84"/>
+        <source>Part B: %1</source>
+        <translation>Parte B: %1</translation>
+    </message>
 </context>
 <context>
     <name>ExportPreviewWindow</name>
     <message>
-        <location filename="../ui/export_preview_window.py" line="220"/>
+        <location filename="../ui/export_preview_window.py" line="277"/>
         <source>+ Add Video Recording…</source>
         <translation>+ Añadir grabación de vídeo…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="224"/>
+        <location filename="../ui/export_preview_window.py" line="283"/>
         <source>+ Add Audio Recording…</source>
         <translation>+ Añadir grabación de audio…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="228"/>
         <source>+ Add from Folder…</source>
-        <translation>+ Añadir desde carpeta…</translation>
+        <translation type="vanished">+ Añadir desde carpeta…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="232"/>
+        <location filename="../ui/export_preview_window.py" line="289"/>
         <source>Edit Layout…</source>
         <translation>Editar diseño…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="237"/>
+        <location filename="../ui/export_preview_window.py" line="294"/>
         <source>Edit Recording…</source>
         <translation>Editar grabación…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="242"/>
-        <location filename="../ui/export_preview_window.py" line="737"/>
-        <location filename="../ui/export_preview_window.py" line="1308"/>
+        <location filename="../ui/export_preview_window.py" line="299"/>
+        <location filename="../ui/export_preview_window.py" line="1105"/>
+        <location filename="../ui/export_preview_window.py" line="1887"/>
         <source>Remove Recording</source>
         <translation>Quitar grabación</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="253"/>
+        <location filename="../ui/export_preview_window.py" line="308"/>
+        <source>Add Divider…</source>
+        <translation>Agregar separador…</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="314"/>
+        <source>Move Up</source>
+        <translation>Subir</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="319"/>
+        <source>Move Down</source>
+        <translation>Bajar</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="328"/>
         <source>Screenshots…</source>
         <translation>Capturas…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="260"/>
+        <location filename="../ui/export_preview_window.py" line="335"/>
         <source>Export PDF…</source>
         <translation>Exportar PDF…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="264"/>
+        <location filename="../ui/export_preview_window.py" line="339"/>
         <source>Export XLSX…</source>
         <translation>Exportar XLSX…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="268"/>
+        <location filename="../ui/export_preview_window.py" line="343"/>
+        <source>Export DOCX…</source>
+        <translation>Exportar DOCX…</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="349"/>
         <source>Close</source>
         <translation>Cerrar</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="325"/>
+        <location filename="../ui/export_preview_window.py" line="421"/>
         <source>File</source>
         <translation>Archivo</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="327"/>
+        <location filename="../ui/export_preview_window.py" line="423"/>
         <source>New</source>
         <translation>Nuevo</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="330"/>
+        <location filename="../ui/export_preview_window.py" line="426"/>
         <source>Open…</source>
         <translation>Abrir…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="333"/>
+        <location filename="../ui/export_preview_window.py" line="428"/>
+        <source>Open Recent</source>
+        <translation>Abrir reciente</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="435"/>
         <source>Save</source>
         <translation>Guardar</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="337"/>
+        <location filename="../ui/export_preview_window.py" line="439"/>
         <source>Save As…</source>
         <translation>Guardar como…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="342"/>
+        <location filename="../ui/export_preview_window.py" line="444"/>
         <source>Settings…</source>
         <translation>Configuración…</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="345"/>
+        <location filename="../ui/export_preview_window.py" line="447"/>
         <source>Exit</source>
         <translation>Salir</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="348"/>
         <source>View</source>
-        <translation>Ver</translation>
+        <translation type="vanished">Ver</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="349"/>
         <source>Theme</source>
-        <translation>Tema</translation>
+        <translation type="vanished">Tema</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="355"/>
         <source>White</source>
-        <translation>Blanco</translation>
+        <translation type="vanished">Blanco</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="356"/>
         <source>Modern</source>
-        <translation>Moderno</translation>
+        <translation type="vanished">Moderno</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="357"/>
         <source>Dark</source>
-        <translation>Oscuro</translation>
+        <translation type="vanished">Oscuro</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="370"/>
+        <location filename="../ui/export_preview_window.py" line="450"/>
         <source>Help</source>
         <translation>Ayuda</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="371"/>
+        <location filename="../ui/export_preview_window.py" line="451"/>
         <source>About</source>
         <translation>Acerca de</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="374"/>
-        <location filename="../ui/export_preview_window.py" line="584"/>
+        <location filename="../ui/export_preview_window.py" line="454"/>
+        <location filename="../ui/export_preview_window.py" line="776"/>
         <source>Generate Debug Report</source>
         <translation>Generar informe de depuración</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="388"/>
+        <location filename="../ui/export_preview_window.py" line="520"/>
+        <source>No recent sessions</source>
+        <translation>No hay sesiones recientes</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="536"/>
+        <location filename="../ui/export_preview_window.py" line="552"/>
+        <source>Clear Recent List</source>
+        <translation>Borrar lista de recientes</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="559"/>
         <source>Untitled</source>
         <translation>Sin título</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="405"/>
+        <location filename="../ui/export_preview_window.py" line="576"/>
         <source>Unsaved Changes</source>
         <translation>Cambios sin guardar</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="406"/>
+        <location filename="../ui/export_preview_window.py" line="577"/>
         <source>This session has unsaved changes. Save before continuing?</source>
         <translation>Esta sesión tiene cambios sin guardar. ¿Desea guardarlos antes de continuar?</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="420"/>
+        <location filename="../ui/export_preview_window.py" line="591"/>
         <source>Please Wait</source>
         <translation>Espere</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="421"/>
+        <location filename="../ui/export_preview_window.py" line="592"/>
         <source>An operation is still running. Wait for it to finish before closing.</source>
         <translation>Todavía hay una operación en curso. Espere a que termine antes de cerrar.</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="474"/>
-        <location filename="../ui/export_preview_window.py" line="535"/>
+        <location filename="../ui/export_preview_window.py" line="646"/>
+        <location filename="../ui/export_preview_window.py" line="712"/>
         <source>Save Error</source>
         <translation>Error al guardar</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="483"/>
+        <location filename="../ui/export_preview_window.py" line="659"/>
         <source>Save Session As</source>
         <translation>Guardar sesión como</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="485"/>
-        <location filename="../ui/export_preview_window.py" line="546"/>
+        <location filename="../ui/export_preview_window.py" line="661"/>
+        <location filename="../ui/export_preview_window.py" line="725"/>
         <source>Bootleg sessions (*.bootleg)</source>
         <translation>Sesiones de Bootleg (*.bootleg)</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="510"/>
+        <location filename="../ui/export_preview_window.py" line="687"/>
         <source>Embed Screenshots</source>
         <translation>Incorporar capturas</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="511"/>
+        <location filename="../ui/export_preview_window.py" line="688"/>
         <source>Embed all screenshots in the session file?
 
 Embedding makes the .bootleg self-contained, but the file can grow significantly if the session has many screenshots.
@@ -238,230 +308,391 @@ Al incorporarlas, el archivo .bootleg es autocontenido, pero el archivo puede cr
 Si elige No, las capturas se referencian por sus rutas actuales. Se perderán si los archivos originales se mueven o si se borra la caché de la aplicación.</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="546"/>
+        <location filename="../ui/export_preview_window.py" line="724"/>
         <source>Open Session</source>
         <translation>Abrir sesión</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="553"/>
+        <location filename="../ui/export_preview_window.py" line="741"/>
         <source>Open Error</source>
         <translation>Error al abrir</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="586"/>
+        <location filename="../ui/export_preview_window.py" line="778"/>
         <source>JSON (*.json)</source>
         <translation>JSON (*.json)</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="604"/>
+        <location filename="../ui/export_preview_window.py" line="797"/>
         <source>Debug Report Error</source>
         <translation>Error del informe de depuración</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="608"/>
+        <location filename="../ui/export_preview_window.py" line="801"/>
         <source>Debug Report</source>
         <translation>Informe de depuración</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="609"/>
+        <location filename="../ui/export_preview_window.py" line="802"/>
         <source>Wrote to:
 %1</source>
         <translation>Se escribió en:
 %1</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="730"/>
+        <location filename="../ui/export_preview_window.py" line="985"/>
+        <source>Add Divider</source>
+        <translation>Agregar separador</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="986"/>
+        <location filename="../ui/export_preview_window.py" line="1002"/>
+        <source>Divider text:</source>
+        <translation>Texto del separador:</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1001"/>
+        <source>Edit Divider</source>
+        <translation>Editar separador</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1091"/>
+        <source>Remove this divider?</source>
+        <translation>¿Eliminar este separador?</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1093"/>
         <source>Remove this recording?</source>
         <translation>¿Quitar esta grabación?</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="732"/>
+        <location filename="../ui/export_preview_window.py" line="1096"/>
+        <source>Remove %1 dividers?</source>
+        <translation>¿Eliminar %1 separadores?</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1098"/>
         <source>Remove %1 recordings?</source>
         <translation>¿Quitar %1 grabaciones?</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="789"/>
+        <location filename="../ui/export_preview_window.py" line="1102"/>
+        <source>Remove %1 items?</source>
+        <translation>¿Eliminar %1 elementos?</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1166"/>
         <source>Select Media File</source>
         <translation>Seleccionar archivo multimedia</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="821"/>
+        <location filename="../ui/export_preview_window.py" line="1201"/>
         <source>Select Audio File</source>
         <translation>Seleccionar archivo de audio</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="828"/>
+        <location filename="../ui/export_preview_window.py" line="1208"/>
         <source>Select Album Folder</source>
         <translation>Seleccionar carpeta del álbum</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="838"/>
+        <location filename="../ui/export_preview_window.py" line="1219"/>
         <source>Audio Probe Error</source>
         <translation>Error al analizar el audio</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="895"/>
-        <location filename="../ui/export_preview_window.py" line="1022"/>
-        <location filename="../ui/export_preview_window.py" line="1182"/>
+        <location filename="../ui/export_preview_window.py" line="1276"/>
+        <location filename="../ui/export_preview_window.py" line="1403"/>
+        <location filename="../ui/export_preview_window.py" line="1607"/>
+        <location filename="../ui/export_preview_window.py" line="1761"/>
         <source>Already in Session</source>
         <translation>Ya está en la sesión</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="896"/>
+        <location filename="../ui/export_preview_window.py" line="1277"/>
         <source>This file is already in the session.</source>
         <translation>Este archivo ya está en la sesión.</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="904"/>
-        <location filename="../ui/export_preview_window.py" line="962"/>
-        <location filename="../ui/export_preview_window.py" line="1031"/>
+        <location filename="../ui/export_preview_window.py" line="1285"/>
+        <location filename="../ui/export_preview_window.py" line="1343"/>
+        <location filename="../ui/export_preview_window.py" line="1412"/>
+        <location filename="../ui/export_preview_window.py" line="1573"/>
+        <location filename="../ui/export_preview_window.py" line="1617"/>
         <source>Probe Error</source>
         <translation>Error de análisis</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="963"/>
+        <location filename="../ui/export_preview_window.py" line="1344"/>
         <source>One or both files could not be probed. Add them individually to see the specific error.</source>
         <translation>No se pudo analizar uno o ambos archivos. Añádalos por separado para ver el error específico.</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1023"/>
+        <location filename="../ui/export_preview_window.py" line="1404"/>
+        <location filename="../ui/export_preview_window.py" line="1608"/>
         <source>This recording is already in the session.</source>
         <translation>Esta grabación ya está en la sesión.</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1058"/>
+        <location filename="../ui/export_preview_window.py" line="1439"/>
+        <source>Select the first rip folder</source>
+        <translation>Selecciona la primera carpeta de extracción</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1453"/>
+        <location filename="../ui/export_preview_window.py" line="1476"/>
+        <source>Multi-Part Rip</source>
+        <translation>Extracción en varias partes</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1454"/>
+        <source>Add another part?</source>
+        <translation>¿Agregar otra parte?</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1463"/>
+        <source>Select another rip folder</source>
+        <translation>Selecciona otra carpeta de extracción</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1478"/>
+        <source>That folder is already part of this recording.</source>
+        <translation>Esa carpeta ya forma parte de esta grabación.</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1574"/>
+        <source>One or both rips could not be probed. Add them individually to see the specific error.</source>
+        <translation>No se pudo analizar una o ambas extracciones. Agrégalas por separado para ver el error específico.</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1636"/>
         <source>Select Rip Folder</source>
         <translation>Seleccionar carpeta de volcado</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1093"/>
-        <location filename="../ui/export_preview_window.py" line="1100"/>
-        <location filename="../ui/export_preview_window.py" line="1267"/>
-        <location filename="../ui/export_preview_window.py" line="1269"/>
+        <location filename="../ui/export_preview_window.py" line="1672"/>
+        <location filename="../ui/export_preview_window.py" line="1679"/>
+        <location filename="../ui/export_preview_window.py" line="1846"/>
+        <location filename="../ui/export_preview_window.py" line="1848"/>
         <source>Add from Folder</source>
         <translation>Añadir desde carpeta</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1094"/>
+        <location filename="../ui/export_preview_window.py" line="2002"/>
+        <source>DOCX export limitations</source>
+        <translation>Limitaciones de la exportación DOCX</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="2004"/>
+        <source>The DOCX export is a simplified version of the PDF. Header/footer logos, text colors, and some styling are not included yet. Continue?</source>
+        <translation>La exportación DOCX es una versión simplificada del PDF. Los logotipos de encabezado/pie, los colores del texto y algunos estilos aún no se incluyen. ¿Continuar?</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="2019"/>
+        <source>Export DOCX</source>
+        <translation>Exportar DOCX</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="2021"/>
+        <source>Word Document (*.docx)</source>
+        <translation>Documento de Word (*.docx)</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="2041"/>
+        <source>Exported</source>
+        <translation>Exportado</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="2042"/>
+        <source>DOCX saved to:
+%1</source>
+        <translation>DOCX guardado en:
+%1</translation>
+    </message>
+    <message>
+        <location filename="../ui/export_preview_window.py" line="1504"/>
+        <location filename="../ui/export_preview_window.py" line="1673"/>
         <source>No video files found in this rip.</source>
         <translation>No se encontraron archivos de vídeo en este volcado.</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1101"/>
+        <location filename="../ui/export_preview_window.py" line="1680"/>
         <source>Found %1 video files (total: %2). Add this rip to the session?</source>
         <translation>Se encontraron %1 archivos de vídeo (total: %2). ¿Añadir este volcado a la sesión?</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1183"/>
+        <location filename="../ui/export_preview_window.py" line="1762"/>
         <source>This rip is already in the session.</source>
         <translation>Este volcado ya está en la sesión.</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1197"/>
-        <location filename="../ui/export_preview_window.py" line="1274"/>
+        <location filename="../ui/export_preview_window.py" line="1498"/>
+        <location filename="../ui/export_preview_window.py" line="1503"/>
+        <location filename="../ui/export_preview_window.py" line="1776"/>
+        <location filename="../ui/export_preview_window.py" line="1853"/>
         <source>Rip Error</source>
         <translation>Error de volcado</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1309"/>
+        <location filename="../ui/export_preview_window.py" line="1888"/>
         <source>Remove %1 from the export session?</source>
         <translation>¿Quitar %1 de la sesión de exportación?</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1342"/>
+        <location filename="../ui/export_preview_window.py" line="1921"/>
         <source>Layout Save Error</source>
         <translation>Error al guardar el diseño</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1357"/>
+        <location filename="../ui/export_preview_window.py" line="1939"/>
         <source>Export PDF</source>
         <translation>Exportar PDF</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1359"/>
+        <location filename="../ui/export_preview_window.py" line="1941"/>
         <source>PDF Files (*.pdf)</source>
         <translation>Archivos PDF (*.pdf)</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1374"/>
+        <location filename="../ui/export_preview_window.py" line="1957"/>
         <source>PDF Export Error</source>
         <translation>Error de exportación a PDF</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1378"/>
+        <location filename="../ui/export_preview_window.py" line="1961"/>
         <source>PDF Export</source>
         <translation>Exportación a PDF</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1379"/>
+        <location filename="../ui/export_preview_window.py" line="1962"/>
         <source>Exported to:
 %1</source>
         <translation>Se exportó a:
 %1</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1388"/>
+        <location filename="../ui/export_preview_window.py" line="1974"/>
         <source>Export XLSX</source>
         <translation>Exportar XLSX</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1390"/>
+        <location filename="../ui/export_preview_window.py" line="1976"/>
         <source>XLSX Files (*.xlsx)</source>
         <translation>Archivos XLSX (*.xlsx)</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1403"/>
+        <location filename="../ui/export_preview_window.py" line="1990"/>
         <source>Export Complete</source>
         <translation>Exportación completada</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1404"/>
+        <location filename="../ui/export_preview_window.py" line="1991"/>
         <source>XLSX saved to:
 %1</source>
         <translation>XLSX guardado en:
 %1</translation>
     </message>
     <message>
-        <location filename="../ui/export_preview_window.py" line="1407"/>
+        <location filename="../ui/export_preview_window.py" line="1994"/>
+        <location filename="../ui/export_preview_window.py" line="2037"/>
         <source>Export Error</source>
         <translation>Error de exportación</translation>
     </message>
 </context>
 <context>
+    <name>FFmpegSetupDialog</name>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="62"/>
+        <source>FFmpeg not found</source>
+        <translation>FFmpeg no encontrado</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="69"/>
+        <source>FFmpeg and FFprobe are required to read media metadata and generate screenshots. They were not found on your system.</source>
+        <translation>FFmpeg y FFprobe son necesarios para leer los metadatos de los medios y generar capturas de pantalla. No se encontraron en tu sistema.</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="82"/>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="123"/>
+        <source>Download FFmpeg</source>
+        <translation>Descargar FFmpeg</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="86"/>
+        <source>Locate FFmpeg…</source>
+        <translation>Ubicar FFmpeg…</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="93"/>
+        <source>Continue without FFmpeg</source>
+        <translation>Continuar sin FFmpeg</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="97"/>
+        <source>OK</source>
+        <translation>Aceptar</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="125"/>
+        <source>Download and extract the FFmpeg archive, then either add its bin folder to your system PATH or use &quot;Locate FFmpeg…&quot; to select the ffmpeg and ffprobe executables.</source>
+        <translation>Descarga y extrae el archivo de FFmpeg; luego agrega su carpeta bin a la variable PATH del sistema o usa &quot;Ubicar FFmpeg…&quot; para seleccionar los ejecutables ffmpeg y ffprobe.</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="134"/>
+        <source>Select the FFmpeg executable</source>
+        <translation>Selecciona el ejecutable de FFmpeg</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="150"/>
+        <source>No executable was selected. Please try again.</source>
+        <translation>No se seleccionó ningún ejecutable. Inténtalo de nuevo.</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="169"/>
+        <source>Select the {name} executable</source>
+        <translation>Selecciona el ejecutable de {name}</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/ffmpeg_setup_dialog.py" line="192"/>
+        <source>FFmpeg configured successfully.</source>
+        <translation>FFmpeg se configuró correctamente.</translation>
+    </message>
+</context>
+<context>
     <name>GenerateScreenshotsDialog</name>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="543"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="556"/>
         <source>Generate Screenshots</source>
         <translation>Generar capturas</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="551"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="564"/>
         <source>How many:</source>
         <translation>Cantidad:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="560"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="573"/>
         <source>Random timestamps</source>
         <translation>Marcas de tiempo aleatorias</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="566"/>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="570"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="579"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="583"/>
         <source>Manual timestamps</source>
         <translation>Marcas de tiempo manuales</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="575"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="588"/>
         <source>+ Add</source>
         <translation>+ Añadir</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="582"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="595"/>
         <source>Overwrite existing screenshots</source>
         <translation>Sobrescribir las capturas existentes</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="671"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="684"/>
         <source>− Remove</source>
         <translation>− Quitar</translation>
     </message>
@@ -469,78 +700,82 @@ Si elige No, las capturas se referencian por sus rutas actuales. Se perderán si
 <context>
     <name>HeaderFooterDialog</name>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="122"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="127"/>
         <source>Header and Footer</source>
         <translation>Encabezado y pie de página</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="212"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="217"/>
         <source>Enabled</source>
         <translation>Activado</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="219"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="224"/>
         <source>Scope:</source>
         <translation>Ámbito:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="222"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="227"/>
         <source>All pages</source>
         <translation>Todas las páginas</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="223"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="228"/>
         <source>First page only</source>
         <translation>Solo la primera página</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="229"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="234"/>
         <source>Type</source>
         <translation>Tipo</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="230"/>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="254"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="235"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="259"/>
         <source>Text</source>
         <translation>Texto</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="231"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="236"/>
         <source>Size</source>
         <translation>Tamaño</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="253"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="258"/>
         <source>None</source>
         <translation>Ninguno</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="255"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="260"/>
         <source>Logo</source>
         <translation>Logotipo</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="270"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="275"/>
         <source>Bold</source>
         <translation>Negrita</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="282"/>
-        <source>Text colour: left-click to pick, right-click to reset</source>
-        <translation>Color del texto: clic izquierdo para elegir, clic derecho para restablecer</translation>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="287"/>
+        <source>Click to choose a color, right-click to clear</source>
+        <translation>Haz clic para elegir un color, clic derecho para borrarlo</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="288"/>
+        <source>Text colour: left-click to pick, right-click to reset</source>
+        <translation type="vanished">Color del texto: clic izquierdo para elegir, clic derecho para restablecer</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="293"/>
         <source>Choose Image…</source>
         <translation>Elegir imagen…</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="468"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="473"/>
         <source>Text Colour</source>
         <translation>Color del texto</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/header_footer_dialog.py" line="489"/>
+        <location filename="../ui/dialogs/header_footer_dialog.py" line="494"/>
         <source>Choose Logo Image</source>
         <translation>Elegir imagen del logotipo</translation>
     </message>
@@ -548,85 +783,106 @@ Si elige No, las capturas se referencian por sus rutas actuales. Se perderán si
 <context>
     <name>LayoutDesignerDialog</name>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="165"/>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="877"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="173"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="897"/>
         <source>Layout Designer</source>
         <translation>Editor de diseño</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="186"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="194"/>
         <source>Layout Name:</source>
         <translation>Nombre del diseño:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="189"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="197"/>
         <source>Page Setup…</source>
         <translation>Configuración de página…</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="193"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="201"/>
         <source>Header &amp;&amp; Footer…</source>
         <translation>Encabezado &amp;&amp; pie de página…</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="220"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="228"/>
         <source>Save</source>
         <translation>Guardar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="223"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="231"/>
         <source>Cancel</source>
         <translation>Cancelar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="295"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="276"/>
+        <source>Technical {…}</source>
+        <translation>Técnico {…}</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="288"/>
+        <source>Archival […]</source>
+        <translation>Archivo […]</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="309"/>
         <source>Layout tokens</source>
         <translation>Tokens de diseño</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="298"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="312"/>
         <source>Screenshot count</source>
         <translation>Recuento de capturas</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="369"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="359"/>
+        <source>Show Header</source>
+        <translation>Mostrar encabezado</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="383"/>
         <source>Video Body</source>
         <translation>Cuerpo de vídeo</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="377"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="391"/>
         <source>Audio Body</source>
         <translation>Cuerpo de audio</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="440"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="454"/>
         <source>Preview:</source>
         <translation>Vista previa:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="522"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="536"/>
         <source>Highlight</source>
         <translation>Resaltar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="532"/>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="701"/>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="722"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="543"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="556"/>
+        <source>Click to choose a color, right-click to clear</source>
+        <translation>Haz clic para elegir un color, clic derecho para borrarlo</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="549"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="721"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="742"/>
         <source>Text colour</source>
         <translation>Color del texto</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="541"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="561"/>
         <source>Clear</source>
         <translation>Borrar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="712"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="732"/>
         <source>Highlight colour</source>
         <translation>Color de resaltado</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="877"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="897"/>
         <source>Layout name cannot be empty.</source>
         <translation>El nombre del diseño no puede estar vacío.</translation>
     </message>
@@ -634,117 +890,173 @@ Si elige No, las capturas se referencian por sus rutas actuales. Se perderán si
 <context>
     <name>PageSetupDialog</name>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="959"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="979"/>
         <source>Page Setup</source>
         <translation>Configuración de página</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="972"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="991"/>
+        <source>Page</source>
+        <translation>Página</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="995"/>
         <source>Page Size:</source>
         <translation>Tamaño de página:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="982"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1005"/>
         <source>Orientation:</source>
         <translation>Orientación:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="991"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1014"/>
         <source>Margins (mm)</source>
         <translation>Márgenes (mm)</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1009"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1032"/>
         <source>Reset margins to uniform</source>
         <translation>Restablecer márgenes uniformes</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1026"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1050"/>
         <source>Fonts</source>
         <translation>Fuentes</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1029"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1053"/>
         <source>Body font:</source>
         <translation>Fuente del cuerpo:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1040"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1064"/>
         <source>Header font:</source>
         <translation>Fuente del encabezado:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1076"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1098"/>
+        <source>Grouping</source>
+        <translation>Agrupación</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1101"/>
+        <source>Separate audio and video recordings</source>
+        <translation>Separar grabaciones de audio y video</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1113"/>
+        <source>Recording gap (px)</source>
+        <translation>Espacio entre grabaciones (px)</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1129"/>
         <source>Screenshots</source>
         <translation>Capturas</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1080"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1133"/>
         <source>Max width (px):</source>
         <translation>Ancho máximo (px):</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1088"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1141"/>
         <source>Max height (px):</source>
         <translation>Alto máximo (px):</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1096"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1149"/>
         <source>Layout:</source>
         <translation>Diseño:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1106"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1159"/>
         <source>Photos per row:</source>
         <translation>Fotos por fila:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1115"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1168"/>
         <source>Spacing (px):</source>
         <translation>Espaciado (px):</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1123"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1176"/>
         <source>Border width (px):</source>
         <translation>Grosor del borde (px):</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1132"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1185"/>
         <source>Border colour:</source>
         <translation>Color del borde:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1141"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1189"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1247"/>
+        <source>Click to choose a color, right-click to clear</source>
+        <translation>Haz clic para elegir un color, clic derecho para borrarlo</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1197"/>
         <source>Corner radius (px):</source>
         <translation>Radio de las esquinas (px):</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1149"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1205"/>
         <source>Alignment:</source>
         <translation>Alineación:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1167"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1223"/>
         <source>Backgrounds</source>
         <translation>Fondos</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1207"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1236"/>
+        <source>Page background</source>
+        <translation>Fondo de la página</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1237"/>
+        <source>Header background</source>
+        <translation>Fondo del encabezado</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1238"/>
+        <source>Footer background</source>
+        <translation>Fondo del pie</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1239"/>
+        <source>Text background</source>
+        <translation>Fondo del texto</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1240"/>
+        <source>Show header background</source>
+        <translation>Fondo del encabezado de la presentación</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1241"/>
+        <source>Screenshot background</source>
+        <translation>Fondo de las capturas</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1266"/>
         <source>OK</source>
         <translation>OK</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1210"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1269"/>
         <source>Cancel</source>
         <translation>Cancelar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1242"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1301"/>
         <source>Border colour</source>
         <translation>Color del borde</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1270"/>
+        <location filename="../ui/dialogs/layout_designer_dialog.py" line="1329"/>
         <source>Background colour</source>
         <translation>Color de fondo</translation>
     </message>
@@ -775,17 +1087,17 @@ Si elige No, las capturas se referencian por sus rutas actuales. Se perderán si
 <context>
     <name>PreviewWidget</name>
     <message>
-        <location filename="../ui/widgets/export_preview_widget.py" line="620"/>
+        <location filename="../ui/widgets/export_preview_widget.py" line="708"/>
         <source>Tip: maximize the window for a more accurate page preview.</source>
         <translation>Consejo: maximice la ventana para obtener una vista previa de página más precisa.</translation>
     </message>
     <message>
-        <location filename="../ui/widgets/export_preview_widget.py" line="963"/>
+        <location filename="../ui/widgets/export_preview_widget.py" line="1478"/>
         <source>no screenshot</source>
         <translation>sin captura</translation>
     </message>
     <message>
-        <location filename="../ui/widgets/export_preview_widget.py" line="1362"/>
+        <location filename="../ui/widgets/export_preview_widget.py" line="1855"/>
         <source>No recordings yet. Click + Add Recording to start.</source>
         <translation>Aún no hay grabaciones. Haga clic en + Añadir grabación para empezar.</translation>
     </message>
@@ -822,63 +1134,68 @@ Si elige No, las capturas se referencian por sus rutas actuales. Se perderán si
 <context>
     <name>ScreenshotManagerDialog</name>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="92"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="98"/>
         <source>Screenshots</source>
         <translation>Capturas</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="131"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="137"/>
         <source>Disk-based rips are not auto-analyzed; add screenshots manually.</source>
         <translation>Los volcados basados en disco no se analizan automáticamente; añada capturas manualmente.</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="147"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="153"/>
         <source>Add Image…</source>
         <translation>Añadir imagen…</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="156"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="162"/>
         <source>Generate Screenshots…</source>
         <translation>Generar capturas…</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="288"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="256"/>
+        <source>Add Image (Part %1)…</source>
+        <translation>Agregar imagen (Parte %1)…</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="298"/>
         <source>Remove</source>
         <translation>Quitar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="293"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="303"/>
         <source>Move Up</source>
         <translation>Subir</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="298"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="308"/>
         <source>Move Down</source>
         <translation>Bajar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="335"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="346"/>
         <source>Add Image</source>
         <translation>Añadir imagen</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="377"/>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="393"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="390"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="406"/>
         <source>Generate Screenshots</source>
         <translation>Generar capturas</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="378"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="391"/>
         <source>This recording has no known duration.</source>
         <translation>Esta grabación no tiene una duración conocida.</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="394"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="407"/>
         <source>Manual timestamps are not supported for multi-part recordings. Use Auto, then adjust the resulting images in the Screenshot Manager.</source>
         <translation>Las marcas de tiempo manuales no son compatibles con las grabaciones de varias partes. Use Automático y luego ajuste las imágenes resultantes en el Gestor de capturas.</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="513"/>
+        <location filename="../ui/dialogs/screenshot_manager_dialog.py" line="526"/>
         <source>Screenshot Error</source>
         <translation>Error de captura</translation>
     </message>
@@ -929,33 +1246,33 @@ Si elige No, las capturas se referencian por sus rutas actuales. Se perderán si
 <context>
     <name>SessionChooserDialog</name>
     <message>
-        <location filename="../ui/dialogs/session_chooser_dialog.py" line="36"/>
-        <location filename="../ui/dialogs/session_chooser_dialog.py" line="110"/>
+        <location filename="../ui/dialogs/session_chooser_dialog.py" line="41"/>
+        <location filename="../ui/dialogs/session_chooser_dialog.py" line="115"/>
         <source>Open Session</source>
         <translation>Abrir sesión</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/session_chooser_dialog.py" line="48"/>
+        <location filename="../ui/dialogs/session_chooser_dialog.py" line="53"/>
         <source>Browse for .bootleg…</source>
         <translation>Examinar en busca de .bootleg…</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/session_chooser_dialog.py" line="54"/>
+        <location filename="../ui/dialogs/session_chooser_dialog.py" line="59"/>
         <source>Open</source>
         <translation>Abrir</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/session_chooser_dialog.py" line="58"/>
+        <location filename="../ui/dialogs/session_chooser_dialog.py" line="63"/>
         <source>Cancel</source>
         <translation>Cancelar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/session_chooser_dialog.py" line="73"/>
+        <location filename="../ui/dialogs/session_chooser_dialog.py" line="78"/>
         <source>No recent sessions.</source>
         <translation>No hay sesiones recientes.</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/session_chooser_dialog.py" line="110"/>
+        <location filename="../ui/dialogs/session_chooser_dialog.py" line="116"/>
         <source>Bootleg sessions (*.bootleg)</source>
         <translation>Sesiones de Bootleg (*.bootleg)</translation>
     </message>
@@ -963,160 +1280,190 @@ Si elige No, las capturas se referencian por sus rutas actuales. Se perderán si
 <context>
     <name>SettingsDialog</name>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="33"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="37"/>
         <source>Settings</source>
         <translation>Configuración</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="53"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="74"/>
+        <source>General</source>
+        <translation>General</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/settings_dialog.py" line="77"/>
         <source>Language:</source>
         <translation>Idioma:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="55"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="79"/>
         <source>English</source>
         <translation>Inglés</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="56"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="80"/>
         <source>Español</source>
         <translation>Español</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="65"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="88"/>
         <source>Theme:</source>
         <translation>Tema:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="67"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="90"/>
         <source>White</source>
         <translation>Blanco</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="68"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="91"/>
         <source>Modern</source>
         <translation>Moderno</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="69"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="92"/>
         <source>Dark</source>
         <translation>Oscuro</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="76"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="100"/>
+        <source>Paths</source>
+        <translation>Rutas</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/settings_dialog.py" line="103"/>
         <source>FFmpeg executable path (optional):</source>
         <translation>Ruta del ejecutable de FFmpeg (opcional):</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="80"/>
-        <location filename="../ui/dialogs/settings_dialog.py" line="93"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="107"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="119"/>
         <source>Leave empty to use system PATH</source>
         <translation>Déjelo vacío para usar el PATH del sistema</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="83"/>
-        <location filename="../ui/dialogs/settings_dialog.py" line="96"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="110"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="122"/>
         <source>Browse...</source>
         <translation>Examinar...</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="89"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="115"/>
         <source>FFprobe executable path (optional):</source>
         <translation>Ruta del ejecutable de FFprobe (opcional):</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="105"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="129"/>
+        <source>Trade</source>
+        <translation>Intercambio</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/settings_dialog.py" line="139"/>
+        <source>Trade Status suggestions:</source>
+        <translation>Sugerencias de estado de intercambio:</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/settings_dialog.py" line="147"/>
         <source>Suggestion lists (autocomplete only - free text is always allowed):</source>
         <translation>Listas de sugerencias (solo autocompletado; siempre se permite texto libre):</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="111"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="151"/>
         <source>Type suggestions:</source>
         <translation>Sugerencias de tipo:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="115"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="155"/>
         <source>Source suggestions:</source>
         <translation>Sugerencias de fuente:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="119"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="159"/>
         <source>Quality suggestions:</source>
         <translation>Sugerencias de calidad:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="124"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="132"/>
         <source>NFT &apos;until&apos; text:</source>
         <translation>Texto de &apos;hasta&apos; para NFT:</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="132"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="165"/>
+        <source>Custom fields:</source>
+        <translation>Campos personalizados:</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/settings_dialog.py" line="168"/>
+        <source>Extra archival fields; each one adds a [Name] token to the layout palette and a box in Edit Recording.</source>
+        <translation>Campos de archivo adicionales; cada uno agrega un token [Nombre] a la paleta de diseño y una casilla en Editar grabación.</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/settings_dialog.py" line="180"/>
         <source>Cancel</source>
         <translation>Cancelar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="135"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="183"/>
         <source>Save</source>
         <translation>Guardar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="156"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="206"/>
         <source>Select FFmpeg Executable</source>
         <translation>Seleccionar ejecutable de FFmpeg</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="157"/>
-        <location filename="../ui/dialogs/settings_dialog.py" line="165"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="207"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="215"/>
         <source>Executables (*.exe);;All files (*.*)</source>
         <translation>Ejecutables (*.exe);;Todos los archivos (*.*)</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="164"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="214"/>
         <source>Select FFprobe Executable</source>
         <translation>Seleccionar ejecutable de FFprobe</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="178"/>
-        <location filename="../ui/dialogs/settings_dialog.py" line="187"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="228"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="237"/>
         <source>Invalid Path</source>
         <translation>Ruta no válida</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="179"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="229"/>
         <source>FFmpeg executable not found:
 %1</source>
         <translation>No se encontró el ejecutable de FFmpeg:
 %1</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="188"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="238"/>
         <source>FFprobe executable not found:
 %1</source>
         <translation>No se encontró el ejecutable de FFprobe:
 %1</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="210"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="264"/>
         <source>Language changed</source>
         <translation>Idioma cambiado</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="212"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="266"/>
         <source>Restart the application to apply the new language.</source>
         <translation>Reinicie la aplicación para aplicar el nuevo idioma.</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="235"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="300"/>
         <source>New value...</source>
         <translation>Nuevo valor...</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="240"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="303"/>
         <source>Add</source>
         <translation>Añadir</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/settings_dialog.py" line="245"/>
+        <location filename="../ui/dialogs/settings_dialog.py" line="306"/>
         <source>Remove</source>
         <translation>Quitar</translation>
     </message>
@@ -1217,124 +1564,158 @@ Si elige No, las capturas se referencian por sus rutas actuales. Se perderán si
         <translation>Tasa de bits de audio</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="131"/>
         <source>Archival Fields</source>
-        <translation>Campos de archivo</translation>
+        <translation type="vanished">Campos de archivo</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="181"/>
         <source>Trade Status Date</source>
-        <translation>Fecha del estado de intercambio</translation>
+        <translation type="vanished">Fecha del estado de intercambio</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="203"/>
         <source>Title</source>
-        <translation>Título</translation>
+        <translation type="vanished">Título</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="204"/>
         <source>Year</source>
-        <translation>Año</translation>
+        <translation type="vanished">Año</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="205"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="206"/>
         <source>Date</source>
         <translation>Fecha</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="206"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="215"/>
         <source>Venue</source>
         <translation>Recinto</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="207"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="213"/>
         <source>Location</source>
         <translation>Ubicación</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="208"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="214"/>
         <source>Country</source>
         <translation>País</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="209"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="216"/>
         <source>Tour</source>
         <translation>Gira</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="210"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="205"/>
         <source>Show</source>
         <translation>Espectáculo</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="211"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="207"/>
         <source>Cast</source>
         <translation>Reparto</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="212"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="223"/>
         <source>Source</source>
         <translation>Fuente</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="213"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="222"/>
         <source>Type</source>
         <translation>Tipo</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="214"/>
         <source>Generation</source>
-        <translation>Generación</translation>
+        <translation type="vanished">Generación</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="215"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="224"/>
         <source>Quality</source>
         <translation>Calidad</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="216"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="233"/>
         <source>Trade Status</source>
         <translation>Estado de intercambio</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="220"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="225"/>
         <source>Audio Source</source>
         <translation>Fuente de audio</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="221"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="174"/>
+        <source>NFT Date</source>
+        <translation>Fecha NFT</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="203"/>
+        <source>Identification</source>
+        <translation>Identificación</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="211"/>
+        <source>Place</source>
+        <translation>Lugar</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="220"/>
+        <source>Media</source>
+        <translation>Medios</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="226"/>
         <source>Video Source</source>
         <translation>Fuente de vídeo</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="222"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="227"/>
         <source>Master</source>
         <translation>Master</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="223"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="231"/>
+        <source>Trade</source>
+        <translation>Intercambio</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="235"/>
+        <source>Trade Rule</source>
+        <translation>Regla de intercambio</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="255"/>
+        <source>Custom Fields</source>
+        <translation>Campos personalizados</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="268"/>
+        <source>Notes and Description</source>
+        <translation>Notas y descripción</translation>
+    </message>
+    <message>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="273"/>
         <source>Notes</source>
         <translation>Notas</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="224"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="274"/>
         <source>Description</source>
         <translation>Descripción</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="234"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="283"/>
         <source>Save</source>
         <translation>Guardar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="236"/>
+        <location filename="../ui/dialogs/export_recording_dialog.py" line="285"/>
         <source>Cancel</source>
         <translation>Cancelar</translation>
     </message>
     <message>
-        <location filename="../ui/dialogs/export_recording_dialog.py" line="275"/>
         <source>Invalid Year</source>
-        <translation>Año no válido</translation>
+        <translation type="vanished">Año no válido</translation>
     </message>
 </context>
 </TS>

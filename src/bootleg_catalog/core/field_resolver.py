@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from bootleg_catalog.core.field_registry import (
     FieldCategory,
     get_field_spec,
+    get_field_spec_with_custom,
 )
 from bootleg_catalog.models.export_recording import ExportRecording
 from bootleg_catalog.models.layout_model import (
@@ -127,7 +128,7 @@ class FieldResolver:
                 message=f"Field '{name}' has no field_type declaration.",
             )
 
-        spec = get_field_spec(name)
+        spec = get_field_spec_with_custom(name)
 
         # Field not found in registry
         if spec is None:

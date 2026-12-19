@@ -72,13 +72,19 @@ class DivergenceResolutionDialog(QDialog):
             container = QWidget(self)
             field_layout = QVBoxLayout(container)
             field_layout.setContentsMargins(0, 4, 0, 4)
-            field_layout.addWidget(QLabel(_FIELD_LABELS[field], container))
+            field_layout.addWidget(QLabel(self.tr(_FIELD_LABELS[field]), container))
 
             radio_a = QRadioButton(
-                f"Part A: {self._value_text(field, part_a)}", container
+                self.tr("Part A: %1").replace(
+                    "%1", self._value_text(field, part_a),
+                ),
+                container,
             )
             radio_b = QRadioButton(
-                f"Part B: {self._value_text(field, part_b)}", container
+                self.tr("Part B: %1").replace(
+                    "%1", self._value_text(field, part_b),
+                ),
+                container,
             )
             radio_a.setChecked(True)  # default = part A
             group = QButtonGroup(container)

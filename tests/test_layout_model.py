@@ -226,6 +226,14 @@ class TestPageConfig:
         pc = PageConfig.from_dict({"margin_mm": 100, "unknown_key": 42})
         assert pc.margin_mm == 100
 
+    def test_separate_audio_video_roundtrip(self) -> None:
+        pc = PageConfig(separate_audio_video=True)
+        assert pc.separate_audio_video is True
+        restored = PageConfig.from_dict(pc.to_dict())
+        assert restored.separate_audio_video is True
+        # Missing key defaults to False.
+        assert PageConfig.from_dict({}).separate_audio_video is False
+
     def test_page_size_dimensions_portrait(self) -> None:
         assert page_size_dimensions_mm("A4", "portrait") == (210.0, 297.0)
 

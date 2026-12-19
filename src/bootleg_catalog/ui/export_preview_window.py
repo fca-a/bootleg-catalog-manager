@@ -814,14 +814,35 @@ class ExportPreviewWindow(QMainWindow):
             if len(rows) == 1
             else None
         )
+        # A single recording selection can move too: up needs a previous
+        # neighbour, down needs a following one.
+        single_recording_index = None
+        if len(rows) == 1 and single_mark is None:
+            rec = self._table_model.recording_at(rows[0])
+            if rec is not None:
+                recordings = self._service.session.recordings
+                for idx, candidate in enumerate(recordings):
+                    if candidate.source_path == rec.source_path:
+                        single_recording_index = idx
+                        break
+        recording_count = self._service.session.recording_count
+        if single_mark is not None:
+            move_up = True
+            move_down = True
+        elif single_recording_index is not None:
+            move_up = single_recording_index > 0
+            move_down = single_recording_index < recording_count - 1
+        else:
+            move_up = False
+            move_down = False
         self._edit_btn.setEnabled(
             (rec_count == 1 and not mark_rows) or single_mark is not None
         )
         self._remove_btn.setEnabled(rec_count >= 1 or bool(mark_rows))
         # Screenshots apply only to a recording, never to a divider mark.
         self._screenshots_btn.setEnabled(rec_count == 1 and not mark_rows)
-        self._move_up_btn.setEnabled(single_mark is not None)
-        self._move_down_btn.setEnabled(single_mark is not None)
+        self._move_up_btn.setEnabled(move_up)
+        self._move_down_btn.setEnabled(move_down)
 
     def _selected_recording(self) -> ExportRecording | None:
         selection = self._table.selectionModel()
@@ -911,15 +932,50 @@ class ExportPreviewWindow(QMainWindow):
 
     def _move_selected_mark(self, delta: int) -> None:
         mark_index = self._selected_mark_index()
-        if mark_index is None:
+        if mark_index is not None:
+            session = self._service.session
+            mark = session.marks[mark_index]
+            target = mark.before_recording + delta
+            if target < 0 or target > session.recording_count:
+                return
+            self._service.move_mark_to_position(mark_index, target)
+            self._refresh()
             return
-        session = self._service.session
-        mark = session.marks[mark_index]
-        target = mark.before_recording + delta
-        if target < 0 or target > session.recording_count:
+        self._move_selected_recording(delta)
+
+    def _selected_recording_index(self) -> int | None:
+        """Index (in session.recordings) of the single selected recording."""
+        rec = self._selected_recording()
+        if rec is None:
+            return None
+        for idx, candidate in enumerate(self._service.session.recordings):
+            if candidate.source_path == rec.source_path:
+                return idx
+        return None
+
+    def _move_selected_recording(self, delta: int) -> None:
+        """Swap the selected recording with its neighbour, then refresh.
+
+        Marks keep their ``before_recording`` indices.  The moved
+        recording stays selected after the table reloads.
+        """
+        index = self._selected_recording_index()
+        if index is None:
             return
-        self._service.move_mark_to_position(mark_index, target)
+        target = index + delta
+        if target < 0 or target >= self._service.session.recording_count:
+            return
+        moved = self._service.move_recording(index, delta)
         self._refresh()
+        self._select_recording_by_path(moved.source_path)
+
+    def _select_recording_by_path(self, source_path: str) -> None:
+        """Select the recording row matching *source_path*, if present."""
+        for row in range(self._table_model.rowCount()):
+            rec = self._table_model.recording_at(row)
+            if rec is not None and rec.source_path == source_path:
+                self._table.selectRow(row)
+                return
 
     def _on_edit_selected(self) -> None:
         mark_index = self._selected_mark_index()

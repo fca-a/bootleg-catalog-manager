@@ -153,17 +153,18 @@ class TestTechnicalFieldResolution:
 # ---------------------------------------------------------------------------
 
 class TestArchivalFields:
-    """All 19 archival fields must be registered correctly."""
+    """All 20 archival fields must be registered correctly."""
 
     EXPECTED = [
         "Title", "Year", "Date", "Venue", "Location", "Country",
         "Tour", "Show", "Cast", "Generation", "Audio Source",
         "Video Source", "Master", "Notes", "Description",
-        "Trade Status", "Trade Status Date", "Parts", "Parts Count",
+        "Trade Status", "Trade Status Date", "Trade Rule", "Parts",
+        "Parts Count",
     ]
 
     def test_count(self) -> None:
-        assert len(ARCHIVAL_FIELDS) == 19
+        assert len(ARCHIVAL_FIELDS) == 20
 
     def test_all_expected_present(self) -> None:
         for name in self.EXPECTED:
@@ -359,6 +360,23 @@ class TestTradeStatusField:
             "2026-12-31"
         )
 
+    def test_trade_rule_resolves_raw(self) -> None:
+        """Trade Rule is free text: resolved verbatim, None when unset."""
+        spec = get_field_spec("Trade Rule")
+        assert spec is not None
+        assert spec.display_name == "Trade Rule"
+        assert spec.category == FieldCategory.ARCHIVAL
+        assert is_archival("Trade Rule")
+
+        rec = ExportRecording(source_path="/x.mkv", trade_rule="2:1")
+        assert ARCHIVAL_FIELDS["Trade Rule"].resolver(rec) == "2:1"
+        assert ExportRecording(
+            source_path="/x.mkv"
+        ).trade_rule is None
+        assert ARCHIVAL_FIELDS["Trade Rule"].resolver(
+            ExportRecording(source_path="/x.mkv")
+        ) is None
+
     def test_nft_uses_custom_until_text(self, monkeypatch) -> None:
         from bootleg_catalog.core.settings_service import AppSettings
 
@@ -481,8 +499,8 @@ class TestUnifiedLookup:
     """get_field_spec and helpers work across all categories."""
 
     def test_total_field_count(self) -> None:
-        # 11 technical + 19 archival + 3 suggestion = 33
-        assert len(ALL_FIELDS) == 33
+        # 11 technical + 20 archival + 3 suggestion = 34
+        assert len(ALL_FIELDS) == 34
 
     def test_get_technical(self) -> None:
         spec = get_field_spec("Duration")
@@ -531,7 +549,7 @@ class TestUnifiedLookup:
 
     def test_all_field_names(self) -> None:
         names = all_field_names()
-        assert len(names) == 33
+        assert len(names) == 34
         assert "Duration" in names
         assert "Show" in names
         assert "Cast" in names

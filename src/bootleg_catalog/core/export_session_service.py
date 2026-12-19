@@ -385,6 +385,16 @@ class ExportSessionService:
         self._session.update_recording(source_path, updated)
         self._dirty = True
 
+    def move_recording(self, index: int, delta: int) -> ExportRecording:
+        """Swap a recording with its neighbour and mark the session dirty.
+
+        ``delta`` is ``-1`` (up) or ``+1`` (down).  Marks keep their
+        ``before_recording`` indices.
+        """
+        moved = self._session.move_recording(index, delta)
+        self._dirty = True
+        return moved
+
     def clear(self) -> None:
         """Clear all recordings.  The layout is not touched."""
         self._session.clear_recordings()
@@ -399,7 +409,15 @@ class ExportSessionService:
         reflected.  Uses :func:`group_by_show` for grouping and
         :class:`LayoutResolver` for resolution.
         """
-        groups = group_by_show(self._session.recordings)
+        groups = group_by_show(
+            self._session.recordings,
+            marks=self._session.marks,
+            separate_audio_video=getattr(
+                self._session.layout.page_config,
+                "separate_audio_video",
+                False,
+            ),
+        )
         document = LayoutResolver().resolve(self._session.layout, groups)
         document.marks = [
             ResolvedMark(

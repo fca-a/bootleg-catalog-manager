@@ -195,6 +195,42 @@ class TestTradeStatusCombo:
         assert dlg.trade_status_date_edit.text() == "2026-12-31"
         assert not dlg.trade_status_date_edit.isHidden()
 
+    def test_trade_rule_prefills_and_is_always_visible(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        """Trade Rule is independent free text: filled, never hidden."""
+        rec = _make_recording(trade_rule="2:1")
+        dlg = EditExportRecordingDialog(rec, _make_settings())
+
+        assert dlg.trade_rule_edit.text() == "2:1"
+        assert not dlg.trade_rule_edit.isHidden()
+        # Not conditional on trade_status like Trade Status Date.
+        dlg.trade_status_edit.setEditText("NFTF")
+        assert not dlg.trade_rule_edit.isHidden()
+
+    def test_trade_rule_blank_when_unset(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        dlg = EditExportRecordingDialog(_make_recording(), _make_settings())
+        assert dlg.trade_rule_edit.text() == ""
+
+    def test_save_persists_trimmed_trade_rule(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        dlg = EditExportRecordingDialog(_make_recording(), _make_settings())
+        dlg.trade_rule_edit.setText("  1:1  ")
+        dlg._on_save()
+        assert dlg.result_recording.trade_rule == "1:1"
+
+    def test_save_blank_trade_rule_stores_none(
+        self, qt_app: BootlegCatalogApplication,
+    ) -> None:
+        rec = _make_recording(trade_rule="2:1")
+        dlg = EditExportRecordingDialog(rec, _make_settings())
+        dlg.trade_rule_edit.setText("   ")
+        dlg._on_save()
+        assert dlg.result_recording.trade_rule is None
+
 
 # ---------------------------------------------------------------------------
 # AddRecordingDialog — probe error

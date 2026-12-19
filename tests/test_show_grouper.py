@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from bootleg_catalog.core.export_session import SessionMark
 from bootleg_catalog.core.show_grouper import UNGROUPED, ShowGroup, group_by_show
 from bootleg_catalog.models.export_recording import ExportRecording
 
@@ -327,3 +328,99 @@ class TestImmutability:
         original_len = len(recs)
         group_by_show(recs)
         assert len(recs) == original_len
+
+# ---------------------------------------------------------------------------
+# Dividers split grouping / separate audio+video
+# ---------------------------------------------------------------------------
+
+def _divider(before_recording: int) -> SessionMark:
+    return SessionMark(kind="divider", text="D", before_recording=before_recording)
+
+
+class TestDividerBlocks:
+    def test_divider_splits_same_show(self) -> None:
+        recs = [_rec("/a.mkv", show="A"), _rec("/b.mkv", show="A")]
+        groups = group_by_show(recs, marks=[_divider(1)])
+        assert len(groups) == 2
+        assert [g.show_name for g in groups] == ["A", "A"]
+        assert groups[0].recordings[0].source_path == "/a.mkv"
+        assert groups[1].recordings[0].source_path == "/b.mkv"
+
+    def test_no_divider_keeps_one_group(self) -> None:
+        recs = [_rec("/a.mkv", show="A"), _rec("/b.mkv", show="A")]
+        groups = group_by_show(recs)
+        assert len(groups) == 1
+        assert len(groups[0].recordings) == 2
+
+    def test_multiple_divider_positions(self) -> None:
+        recs = [_rec(f"/{i}.mkv", show="A") for i in range(4)]
+        groups = group_by_show(recs, marks=[_divider(1), _divider(3)])
+        assert [len(g.recordings) for g in groups] == [1, 2, 1]
+
+    def test_marks_at_same_position_collapse(self) -> None:
+        recs = [_rec(f"/{i}.mkv", show="A") for i in range(3)]
+        groups = group_by_show(recs, marks=[_divider(2), _divider(2)])
+        assert [len(g.recordings) for g in groups] == [2, 1]
+
+    def test_divider_at_end_creates_no_empty_group(self) -> None:
+        recs = [_rec("/a.mkv", show="A")]
+        groups = group_by_show(recs, marks=[_divider(1)])
+        assert len(groups) == 1
+
+    def test_blocks_keep_separate_alphabetical_order(self) -> None:
+        recs = [
+            _rec("/a.mkv", show="Zebra"),
+            _rec("/b.mkv", show="Alpha"),
+            _rec("/c.mkv", show="Beta"),
+        ]
+        groups = group_by_show(recs, marks=[_divider(2)])
+        assert [g.show_name for g in groups] == ["Alpha", "Zebra", "Beta"]
+
+
+class TestSeparateAudioVideo:
+    def test_audio_and_video_of_same_show_split(self) -> None:
+        recs = [
+            ExportRecording(source_path="/a.flac", show="A", is_audio=True),
+            ExportRecording(source_path="/b.mkv", show="A", is_audio=False),
+        ]
+        groups = group_by_show(recs, separate_audio_video=True)
+        assert len(groups) == 2
+        assert all(g.show_name == "A" for g in groups)
+        assert [g.recordings[0].source_path for g in groups] == [
+            "/a.flac", "/b.mkv",
+        ]
+
+    def test_audio_and_video_of_same_show_merged_by_default(self) -> None:
+        recs = [
+            ExportRecording(source_path="/a.flac", show="A", is_audio=True),
+            ExportRecording(source_path="/b.mkv", show="A", is_audio=False),
+        ]
+        groups = group_by_show(recs)
+        assert len(groups) == 1
+        assert len(groups[0].recordings) == 2
+
+    def test_same_kind_stays_grouped(self) -> None:
+        recs = [
+            ExportRecording(source_path="/a.flac", show="A", is_audio=True),
+            ExportRecording(source_path="/b.flac", show="A", is_audio=True),
+        ]
+        groups = group_by_show(recs, separate_audio_video=True)
+        assert len(groups) == 1
+        assert len(groups[0].recordings) == 2
+
+    def test_divider_with_separate_audio_video(self) -> None:
+        recs = [
+            ExportRecording(source_path="/a.flac", show="A", is_audio=True),
+            ExportRecording(source_path="/b.mkv", show="A", is_audio=False),
+        ]
+        assert len(group_by_show(recs, marks=[_divider(1)], separate_audio_video=True)) == 2
+        same_kind = [
+            ExportRecording(source_path="/a.flac", show="A", is_audio=True),
+            ExportRecording(source_path="/b.flac", show="A", is_audio=True),
+        ]
+        # Divider splits even same show + same kind.
+        groups = group_by_show(
+            same_kind, marks=[_divider(1)], separate_audio_video=True,
+        )
+        assert len(groups) == 2
+        assert [g.show_name for g in groups] == ["A", "A"]

@@ -258,6 +258,9 @@ class PageConfig:
     footer_background_color: str | None = None
     text_background_color: str | None = None
     show_header_background_color: str | None = None
+    # Grouping: when True, consecutive audio-only and video recordings
+    # of the SAME show form separate show sections (the header repeats).
+    separate_audio_video: bool = False
 
     def __post_init__(self) -> None:
         self.width_mm, self.height_mm = page_size_dimensions_mm(

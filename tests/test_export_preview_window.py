@@ -172,6 +172,13 @@ def _make_service(layout: LayoutModel | None = None) -> ExportSessionService:
     return ExportSessionService(layout or _make_layout())
 
 
+def row_rec(win, row: int) -> str | None:
+    """Source path of the recording at *row*, or None for a mark row."""
+    rec = win._table_model.recording_at(row)
+    return rec.source_path if rec is not None else None
+
+
+
 def _make_png(path: Path, size: tuple[int, int] = (400, 200)) -> Path:
     """Write a small real PNG for inline-screenshot tests (L15.8.5)."""
     from PIL import Image
@@ -5587,6 +5594,73 @@ class TestDividerMarksUI:
             win._remove_btn.click()
         assert service.session.mark_count == 0
         assert win._table_model.rowCount() == 1
+
+    def test_recording_move_up_swaps_and_follows_selection(self, qt_app) -> None:
+        from bootleg_catalog.core.export_session import SessionMark
+
+        service = _make_service()
+        service.session.add_recording(_make_recording(source_path="C:/media/a.mkv"))
+        service.session.add_recording(_make_recording(source_path="C:/media/b.mkv"))
+        # Mark between the two recordings (position 1).
+        service.session.insert_mark(SessionMark("divider", "MID", 1))
+        win = ExportPreviewWindow(service)
+        # Select the recording at session index 1 (b).
+        b_row = next(
+            r for r in range(win._table_model.rowCount())
+            if row_rec(win, r) == "C:/media/b.mkv"
+        )
+        win._table.selectRow(b_row)
+        assert win._move_up_btn.isEnabled()
+        win._move_up_btn.click()
+
+        paths = [r.source_path for r in service.session.recordings]
+        assert paths == ["C:/media/b.mkv", "C:/media/a.mkv"]
+        # Marks keep their before_recording index.
+        assert service.session.marks[0].before_recording == 1
+        # Selection follows the moved recording.
+        assert win._selected_recording().source_path == "C:/media/b.mkv"
+        assert win._move_up_btn.isEnabled() is False  # now at index 0
+        assert win._move_down_btn.isEnabled() is True
+
+    def test_recording_move_down_swaps(self, qt_app) -> None:
+        from bootleg_catalog.core.export_session import SessionMark
+
+        service = _make_service()
+        service.session.add_recording(_make_recording(source_path="C:/media/a.mkv"))
+        service.session.add_recording(_make_recording(source_path="C:/media/b.mkv"))
+        service.session.insert_mark(SessionMark("divider", "MID", 1))
+        win = ExportPreviewWindow(service)
+        a_row = next(
+            r for r in range(win._table_model.rowCount())
+            if row_rec(win, r) == "C:/media/a.mkv"
+        )
+        win._table.selectRow(a_row)
+        assert win._move_down_btn.isEnabled()
+        win._move_down_btn.click()
+
+        paths = [r.source_path for r in service.session.recordings]
+        assert paths == ["C:/media/b.mkv", "C:/media/a.mkv"]
+        assert service.session.marks[0].before_recording == 1
+        assert win._selected_recording().source_path == "C:/media/a.mkv"
+        assert win._move_down_btn.isEnabled() is False  # now at last index
+        assert win._move_up_btn.isEnabled() is True
+
+    def test_recording_at_index0_move_up_is_noop(self, qt_app) -> None:
+        service = _make_service()
+        service.session.add_recording(_make_recording(source_path="C:/media/a.mkv"))
+        service.session.add_recording(_make_recording(source_path="C:/media/b.mkv"))
+        win = ExportPreviewWindow(service)
+        a_row = next(
+            r for r in range(win._table_model.rowCount())
+            if row_rec(win, r) == "C:/media/a.mkv"
+        )
+        win._table.selectRow(a_row)
+        # First row: move up is disabled and does nothing.
+        assert win._move_up_btn.isEnabled() is False
+        win._move_selected_mark(-1)
+        assert [
+            r.source_path for r in service.session.recordings
+        ] == ["C:/media/a.mkv", "C:/media/b.mkv"]
 
     def test_mark_row_flags_drag_enabled(self, qt_app) -> None:
         from bootleg_catalog.core.export_session import SessionMark

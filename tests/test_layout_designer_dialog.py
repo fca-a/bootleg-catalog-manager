@@ -44,6 +44,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -715,6 +716,24 @@ class TestPreviewAutoZoom:
 
 class TestPageSetup:
     """The designer surfaces page size, orientation, and margins."""
+
+    def test_separate_audio_video_checkbox_loads_and_saves(self, qt_app) -> None:
+        """The PageSetupDialog checkbox reflects and saves the PageConfig."""
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import PageSetupDialog
+
+        dialog = PageSetupDialog(PageConfig(separate_audio_video=True))
+        check = dialog.findChild(QCheckBox, "separateAudioVideoCheck")
+        assert check is not None
+        assert check.isChecked() is True
+
+        dialog._on_accept()
+        assert dialog.result_page_config.separate_audio_video is True
+
+        off = PageSetupDialog(PageConfig())
+        off_check = off.findChild(QCheckBox, "separateAudioVideoCheck")
+        assert off_check.isChecked() is False
+        off._on_accept()
+        assert off.result_page_config.separate_audio_video is False
 
     def test_page_setup_button_opens_dialog(self, qt_app) -> None:
         """The 'Page Setup…' button opens the PageSetupDialog."""

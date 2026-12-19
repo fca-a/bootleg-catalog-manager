@@ -327,6 +327,27 @@ class ExportSession:
             )
         self._recordings[idx] = recording
 
+    def move_recording(self, index: int, delta: int) -> ExportRecording:
+        """Swap the recording at *index* with its neighbour at ``index+delta``.
+
+        ``delta`` is ``-1`` (up) or ``+1`` (down).  Marks keep their
+        ``before_recording`` indices: a mark that sat between the two
+        swapped recordings stays between them, now relative to the new
+        order.  Returns the moved recording (now at ``index+delta``).
+        """
+        if not 0 <= index < len(self._recordings):
+            raise ExportSessionError(f"No recording at index {index}.")
+        target = index + delta
+        if not 0 <= target < len(self._recordings):
+            raise ExportSessionError(
+                f"Cannot move recording at index {index} by {delta}."
+            )
+        self._recordings[index], self._recordings[target] = (
+            self._recordings[target],
+            self._recordings[index],
+        )
+        return self._recordings[target]
+
     def clear_recordings(self) -> None:
         """Remove all recordings and marks from the session."""
         self._recordings.clear()

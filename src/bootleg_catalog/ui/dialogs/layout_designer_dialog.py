@@ -14,6 +14,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QTextCursor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QColorDialog,
     QComboBox,
     QDialog,
@@ -1073,6 +1074,16 @@ class PageSetupDialog(QDialog):
         )
         layout.addWidget(fonts_box)
 
+        # --- Grouping ---
+        self._separate_audio_video_check = QCheckBox(
+            self.tr("Separate audio and video recordings")
+        )
+        self._separate_audio_video_check.setObjectName("separateAudioVideoCheck")
+        self._separate_audio_video_check.setChecked(
+            bool(page_config.separate_audio_video)
+        )
+        layout.addWidget(self._separate_audio_video_check)
+
         # --- Screenshots ---
         # Sizing for inline [Screenshot:N] blocks, shared by the preview
         # and the PDF exporter.
@@ -1331,6 +1342,9 @@ class PageSetupDialog(QDialog):
             footer_background_color=self._bg_colors["footer"],
             text_background_color=self._bg_colors["text"],
             show_header_background_color=self._bg_colors["show_header"],
+            separate_audio_video=(
+                self._separate_audio_video_check.isChecked()
+            ),
         )
         self._result_screenshot_config = replace(
             self._initial_screenshots,

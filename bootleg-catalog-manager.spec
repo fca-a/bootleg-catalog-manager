@@ -37,6 +37,15 @@ a = Analysis(
         # exclude removal below and this list are required.
         "unittest",
         "unittest.mock",
+        # PyMuPDF supplies the PDF outline/bookmark writer.  PyInstaller
+        # ships a contrib hook named ``hook-pymupdf`` (it collects the
+        # native ``_extra``/``mupdf`` libraries), but that hook only
+        # fires when the *module* is imported — we import the legacy
+        # ``fitz`` alias, so name both here.  ``fitz`` re-exports the
+        # same extension modules, so the hook's data collection applies
+        # to the shared package.
+        "pymupdf",
+        "fitz",
     ],
     hookspath=[],
     hooksconfig={},

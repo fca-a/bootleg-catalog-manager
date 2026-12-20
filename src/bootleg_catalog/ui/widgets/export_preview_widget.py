@@ -52,6 +52,7 @@ from bootleg_catalog.core.field_resolver import ResolvedElement, ResolvedLine
 from bootleg_catalog.core.layout_pdf_exporter import (
     _is_heavy_font,
     _load_font,
+    _normalise_header_size_pt,
     resolve_logo_slot,
     resolve_text_slot,
 )
@@ -960,18 +961,27 @@ class PreviewWidget(QWidget):
             emit_marks(next_recording_index)
 
             # Show header lines; the last one reads as the section title.
-            # Use the configured header font (not the default family) so
-            # the Preview matches the PDF, and apply the SAME heavy-face
-            # rule the PDF uses: a face Qt already reports as bold must
-            # not get setBold(True), or it double-emboldens and reads
-            # far heavier than configured.
+            # The show-header block uses the BODY font family (not the
+            # chrome header face) at ``show_header_font_size_pt`` bold,
+            # matching the PDF: the heavy ``header_font`` is reserved for
+            # the page chrome band, so the title stays light even when
+            # that face is very heavy.  Apply the SAME heavy-face rule the
+            # PDF uses on the BODY family: a face Qt already reports as
+            # bold must not get setBold(True), or it double-emboldens.
             header_family = _load_font(
-                self._flow_page_config.header_font
-                or self._flow_page_config.body_font
+                self._flow_page_config.body_font
+                or self._flow_page_config.header_font
             )
             header_is_heavy = _is_heavy_font(header_family)
+            header_size_pt = _normalise_header_size_pt(
+                getattr(
+                    self._flow_page_config, "show_header_font_size_pt", None
+                )
+            )
             for line_idx, line in enumerate(section.header_lines):
-                font = _make_qfont(None, fallback_size=13, scale=scale)
+                font = _make_qfont(
+                    None, fallback_size=header_size_pt, scale=scale
+                )
                 font.setFamily(header_family)
                 if line_idx == len(section.header_lines) - 1 and not header_is_heavy:
                     font.setBold(True)
@@ -1564,17 +1574,28 @@ class PreviewWidget(QWidget):
         page.layout().addWidget(label)  # type: ignore[union-attr]
 
     def _flow_divider(self, mark, scale: float) -> None:
-        """Measure a divider/chapter mark as a full-width shaded label."""
+        """Measure a divider/chapter mark as a full-width shaded label.
+
+        Both kinds share the block+background look; a chapter uses
+        ``chapter_header_style`` (default 16 pt bold) so it reads bigger
+        than a divider (``divider_header_style``, default 14 pt bold).
+        """
+        is_chapter = getattr(mark, "kind", "divider") == "chapter"
         doc = self._document
         layout = doc.layout if doc is not None else None
-        style = getattr(layout, "divider_header_style", None)
+        if is_chapter:
+            style = getattr(layout, "chapter_header_style", None)
+            fallback = 16
+        else:
+            style = getattr(layout, "divider_header_style", None)
+            fallback = 14
         color: str | None = None
         if style is not None:
             color = _valid_hex(getattr(style, "color", None))
         # Same font resolution as the PDF exporter: body_font family via
-        # _load_font, 14 pt default, bold unless a style explicitly says
-        # otherwise, and the style's italic flag.
-        font = _make_qfont(style, fallback_size=14, scale=scale)
+        # _load_font, the kind's default size, bold unless a style
+        # explicitly says otherwise, and the style's italic flag.
+        font = _make_qfont(style, fallback_size=fallback, scale=scale)
         if style is None:
             font.setBold(True)
         page_config = (

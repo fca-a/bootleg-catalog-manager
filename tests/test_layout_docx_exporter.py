@@ -1117,3 +1117,97 @@ def test_divider_mark_is_styled_paragraph_not_heading(tmp_path: Path) -> None:
     shd = paragraph._p.find(qn("w:pPr") + "/" + qn("w:shd"))
     assert shd is not None
     assert shd.get(qn("w:fill")).lower() == "cccccc"
+
+def _chapter_doc(mark_kind, text, **style_kwargs):
+    """A one-recording document carrying a single free-position mark."""
+    from bootleg_catalog.core.export_session import SessionMark
+    from bootleg_catalog.models.layout_model import (
+        ElementStyle,
+        FieldType,
+        LayoutElement,
+        LayoutLine,
+        LayoutModel,
+        PageConfig,
+        ScreenshotConfig,
+    )
+    from bootleg_catalog.models.resolved_export import (
+        ResolvedExportDocument,
+        ResolvedRecording,
+        ResolvedShowSection,
+    )
+    from bootleg_catalog.models.export_recording import ExportRecording
+    from bootleg_catalog.core.field_resolver import ResolvedElement, ResolvedLine
+
+    layout = LayoutModel(
+        name="Marks",
+        page_config=PageConfig(),
+        screenshot_config=ScreenshotConfig(enabled=False),
+        show_header=[LayoutLine(elements=[LayoutElement(
+            kind="field", content="Show", field_type=FieldType.ARCHIVAL)])],
+        video_body=[LayoutLine(elements=[LayoutElement(
+            kind="field", content="Duration", field_type=FieldType.TECHNICAL)])],
+    )
+    for attr, value in style_kwargs.items():
+        setattr(layout, attr, ElementStyle(**value))
+    rec = ResolvedRecording(
+        recording=ExportRecording(source_path="/a.mkv", show="A", duration=3600.0),
+        lines=[ResolvedLine(elements=[ResolvedElement(text="Row")])],
+    )
+    section = ResolvedShowSection(
+        show_name="A",
+        header_lines=[ResolvedLine(elements=[ResolvedElement(text="A")])],
+        recordings=[rec],
+    )
+    return ResolvedExportDocument(
+        layout=layout,
+        show_sections=[section],
+        separator=None,
+        marks=[SessionMark(kind=mark_kind, text=text, before_recording=0)],
+    )
+
+
+class TestChapterMarkDOCX:
+    def _paragraphs(self, doc, tmp_path):
+        from docx import Document
+        from bootleg_catalog.core.layout_docx_exporter import export_layout_docx
+
+        out = tmp_path / "marks.docx"
+        export_layout_docx(doc, out)
+        return Document(str(out))
+
+    def test_chapter_is_a_heading_1(self, tmp_path) -> None:
+        document = self._paragraphs(
+            _chapter_doc("chapter", "Act One"), tmp_path,
+        )
+        headings = [
+            p for p in document.paragraphs
+            if p.style.name.startswith("Heading") and p.text.strip()
+        ]
+        assert headings, [p.style.name for p in document.paragraphs]
+        assert headings[0].text == "Act One"
+        assert headings[0].style.name == "Heading 1"
+
+    def test_divider_is_not_a_heading(self, tmp_path) -> None:
+        document = self._paragraphs(
+            _chapter_doc("divider", "A divider"), tmp_path,
+        )
+        assert not [
+            p for p in document.paragraphs
+            if p.style.name.startswith("Heading") and p.text.strip()
+        ]
+        assert any(p.text == "A divider" for p in document.paragraphs)
+
+    def test_heading_sized_from_chapter_style(self, tmp_path) -> None:
+        from docx.shared import Pt
+
+        document = self._paragraphs(
+            _chapter_doc(
+                "chapter", "Big", chapter_header_style={"font_size": 22},
+            ),
+            tmp_path,
+        )
+        assert document.styles["Heading 1"].font.size == Pt(22)
+        heading = next(
+            p for p in document.paragraphs if p.style.name == "Heading 1"
+        )
+        assert heading.runs[0].font.size == Pt(22)

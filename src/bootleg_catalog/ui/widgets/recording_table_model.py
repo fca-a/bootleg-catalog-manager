@@ -14,6 +14,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
+from PySide6.QtGui import QFont
 
 from bootleg_catalog.core.export_session import SessionMark
 from bootleg_catalog.models.export_recording import ExportRecording
@@ -137,15 +138,25 @@ class RecordingTableModel(QAbstractTableModel):
         kind, payload, _ = self._rows[index.row()]
         if role == Qt.ItemDataRole.UserRole:
             return payload
+        if role == Qt.ItemDataRole.FontRole:
+            # Chapter marks stand out: render their row bold so they are
+            # distinguishable from dividers at a glance.
+            if kind == "mark" and getattr(payload, "kind", "divider") == "chapter":
+                font = QFont()
+                font.setBold(True)
+                return font
+            return None
         if role != Qt.ItemDataRole.DisplayRole:
             return None
         column = index.column()
         if kind == "mark":
             mark: SessionMark = payload  # type: ignore[assignment]
+            is_chapter = getattr(mark, "kind", "divider") == "chapter"
+            label = "Chapter" if is_chapter else "Divider"
             if column == 0:
-                return mark.text or "Divider"
+                return mark.text or label
             if column == 1:
-                return "Divider"
+                return label
             return ""
         rec: ExportRecording = payload  # type: ignore[assignment]
         if column == 0:

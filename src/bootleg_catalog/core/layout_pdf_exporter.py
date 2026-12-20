@@ -54,6 +54,7 @@ import re
 import sys
 import tempfile
 from html import escape
+from html import unescape
 from pathlib import Path
 from typing import NamedTuple
 
@@ -601,7 +602,28 @@ _PLACEHOLDER_HTML = (
 )
 _SCREENSHOT_GRID_COLUMNS = 3
 _BODY_FONT_SIZE_PT = 10
-_HEADER_FONT_SIZE_PT = 13
+# Default / fallback point size of the show-header block.  The live value
+# comes from PageConfig.show_header_font_size_pt; this constant is only
+# the fallback for a missing/invalid setting (e.g. a hand-edited layout).
+_HEADER_FONT_SIZE_PT = 12
+_HEADER_FONT_SIZE_MIN_PT = 8.0
+_HEADER_FONT_SIZE_MAX_PT = 24.0
+
+
+def _normalise_header_size_pt(value) -> float:
+    """Clamp *value* into the supported show-header range (8–24 pt)."""
+    try:
+        size = float(value)
+    except (TypeError, ValueError):
+        return float(_HEADER_FONT_SIZE_PT)
+    if size <= 0:
+        return float(_HEADER_FONT_SIZE_PT)
+    return min(_HEADER_FONT_SIZE_MAX_PT, max(_HEADER_FONT_SIZE_MIN_PT, size))
+
+
+def _fmt_pt(size: float) -> str:
+    """Format a point size for CSS: ``12`` not ``12.0``."""
+    return str(int(size)) if float(size).is_integer() else f"{size:g}"
 # Slack so a full row of inline images can never reach (and wrap at)
 # the exact text-column edge: rows are sized to usable width minus this.
 _ROW_SAFETY_PX = 10
@@ -710,6 +732,32 @@ def _screenshot_rows_html(
     return "".join(rows_html)
 
 
+def _mark_style(layout, kind: str):
+    """Return the resolved (font_size, bold, italic, color) for a mark.
+
+    ``kind="chapter"`` uses ``chapter_header_style`` (default 16 pt bold);
+    every other kind uses ``divider_header_style`` (default 14 pt bold).
+    """
+    if kind == "chapter":
+        style = getattr(layout, "chapter_header_style", None)
+        font_size = 16
+    else:
+        style = getattr(layout, "divider_header_style", None)
+        font_size = 14
+    bold = True
+    italic = False
+    color: str | None = None
+    if style is not None:
+        if getattr(style, "font_size", None):
+            font_size = style.font_size
+        bold = bool(getattr(style, "bold", False))
+        italic = bool(getattr(style, "italic", False))
+        raw_color = getattr(style, "color", None)
+        if isinstance(raw_color, str) and re.match(r"^#[0-9A-Fa-f]{6}$", raw_color):
+            color = raw_color
+    return font_size, bold, italic, color
+
+
 def _divider_block_html(
     mark,
     layout,
@@ -717,17 +765,10 @@ def _divider_block_html(
     header_bg: str | None,
 ) -> str:
     """Render a divider/chapter mark as a full-width shaded block."""
-    style = getattr(layout, "divider_header_style", None)
-    font_size = 14
-    bold = True
-    italic = False
-    color = "#000000"
-    if style is not None:
-        if getattr(style, "font_size", None):
-            font_size = style.font_size
-        bold = bool(getattr(style, "bold", False))
-        italic = bool(getattr(style, "italic", False))
-        color = _valid_hex(getattr(style, "color", None)) or "#000000"
+    font_size, bold, italic, color = _mark_style(
+        layout, getattr(mark, "kind", "divider")
+    )
+    color = _valid_hex(color) or "#000000"
     fill = header_bg or "#CCCCCC"
     # The divider uses the resolved BODY family (same as the Preview's
     # divider QFont), never the header family, so both render identically.
@@ -748,6 +789,30 @@ def _divider_block_html(
         f'<tr><td style="padding:4px 8px;">'
         f'<div style="{css}">{_DIVIDER_SENTINEL}{_esc(mark.text)}</div>'
         f"</td></tr></table>"
+    )
+
+
+def _chapter_block_html(
+    mark,
+    layout,
+    body_font: str,
+    header_bg: str | None,
+) -> str:
+    """Render a chapter mark as a full-width shaded block.
+
+    Structurally identical to :func:`_divider_block_html` (same table +
+    inner div, same sentinel) but sized with ``chapter_header_style``
+    and tagged with :data:`_CHAPTER_MARKER_ATTR` so the outline pass can
+    tell chapters from dividers without re-reading the model.
+    """
+    inner = _divider_block_html(mark, layout, body_font, header_bg)
+    # Inject the distinguishing attribute into the opening <table> tag so
+    # the outline pass can tell a chapter from a divider in the markup.
+    return inner.replace(
+        '<table width="100%" border="0" cellspacing="0" cellpadding="0" style="',
+        '<table width="100%" border="0" cellspacing="0" cellpadding="0"'
+        ' data-mark="chapter" style="',
+        1,
     )
 
 
@@ -800,9 +865,18 @@ def build_document_html(
 
     def emit_marks(position: int) -> None:
         for mark in marks_by_pos.pop(position, []):
-            body.append(
-                _divider_block_html(mark, document.layout, body_font, header_bg)
-            )
+            if getattr(mark, "kind", "divider") == "chapter":
+                body.append(
+                    _chapter_block_html(
+                        mark, document.layout, body_font, header_bg
+                    )
+                )
+            else:
+                body.append(
+                    _divider_block_html(
+                        mark, document.layout, body_font, header_bg
+                    )
+                )
 
     next_recording_index = 0
 
@@ -833,10 +907,16 @@ def build_document_html(
         # Qt ignores the value, so the measurement pass below actually
         # enforces it (see _avoid_straddle_breaks).
         last_header_idx = len(section.header_lines) - 1
-        # A heavy face is already bold: adding font-weight:bold makes Qt
-        # synthesise a second emboldening pass and the title renders much
-        # heavier than the configured face.  Skip the weight in that case.
-        header_is_heavy = _is_heavy_font(header_font)
+        # The show-header block uses the BODY font family (not the chrome
+        # header face) at the configured ``show_header_font_size_pt``, so
+        # it reads as regular bold content even when the user picked a
+        # very heavy ``header_font`` for the page chrome band.  The
+        # heavy-face guard runs on the BODY family: if that face is
+        # already bold, adding font-weight:bold would double-embolden it.
+        header_is_heavy = _is_heavy_font(body_font)
+        header_size_pt = _normalise_header_size_pt(
+            getattr(page_config, "show_header_font_size_pt", None)
+        )
         for line_idx, line in enumerate(section.header_lines):
             spans = _line_spans(line, highlight=False)
             # Never double-bold: if the spans already carry <b>/font-weight,
@@ -852,9 +932,9 @@ def build_document_html(
             div_html = (
                 f'<div style="margin:0; padding:0; '
                 f'page-break-after: avoid; '
-                f'font-family:&quot;{_esc(header_font)}&quot;; '
+                f'font-family:&quot;{_esc(body_font)}&quot;; '
                 f'{bold_css}'
-                f'font-size:{_HEADER_FONT_SIZE_PT}pt; color:#000000;">'
+                f'font-size:{_fmt_pt(header_size_pt)}pt; color:#000000;">'
                 f"{spans}</div>"
             )
             if header_bg:
@@ -1049,6 +1129,102 @@ def _apply_native_formatting(doc, *, keep_markers: bool = False) -> None:
             leftover.removeSelectedText()
 
 
+def _chapter_toc_pages(
+    html: str, page_config: PageConfig, usable_h: float,
+) -> list[tuple[str, int]]:
+    """Return ``[(chapter_text, page_1_based), ...]`` in document order.
+
+    The document is laid out through the SAME pipeline the render uses
+    (``_make_text_document`` keeps the zero-width divider sentinel so the
+    mark blocks stay locatable), then every block carrying the sentinel is
+    matched to the chapter text that follows it in the markup.  A block's
+    page is ``int(top // usable_h) + 1`` — exactly the offset arithmetic
+    the renderer uses (``translate(..., body_top - page_index * usable_h)``
+    and ``drawContents(QRectF(0, page_index * usable_h, ...))``), so a
+    chapter that straddles a boundary reports the page its top landed on.
+
+    Returns an empty list on any layout failure (never raises).
+    """
+    chapters = _chapter_texts(html)
+    if not chapters:
+        return []
+    try:
+        doc = _make_text_document(html, page_config, usable_h, keep_markers=True)
+        layout = doc.documentLayout()
+    except Exception:  # pragma: no cover - defensive: no GUI/document
+        return []
+    chapter_set = set(chapters)
+    positions: list[tuple[float, str]] = []
+    block = doc.firstBlock()
+    guard = 0
+    while block.isValid() and guard < 1_000_000:
+        text = block.text()
+        if _DIVIDER_SENTINEL in text:
+            body = text.replace(_DIVIDER_SENTINEL, "").strip()
+            if body in chapter_set:
+                rect = layout.blockBoundingRect(block)
+                positions.append((float(rect.top()), body))
+        following = block.next()
+        if following.position() <= block.position():
+            break
+        block = following
+        guard += 1
+    # Normalise to document order, then keep only the first occurrence of
+    # each chapter text so duplicate titles still get one bookmark each.
+    positions.sort(key=lambda item: item[0])
+    entries: list[tuple[str, int]] = []
+    for top, text in positions:
+        page = int(top // usable_h) + 1 if usable_h > 0 else 1
+        entries.append((text, max(1, page)))
+    return entries
+
+
+def _chapter_texts(html: str) -> list[str]:
+    """Chapter mark texts in markup order (``kind="chapter"`` only)."""
+    return [
+        unescape(match.group(1))
+        for match in _CHAPTER_BLOCK_RE.finditer(html)
+    ]
+
+
+def _write_pdf_outline(path: Path, toc: list[list]) -> bool:
+    """Attach *toc* as the PDF outline.  Returns True when written.
+
+    PyMuPDF is an optional runtime capability for this feature: if it is
+    missing, or the rewrite fails for any reason, the PDF simply keeps no
+    outline — the chapter blocks are still rendered, so the export is
+    never failed on the bookmark's account.
+    """
+    if not toc:
+        return False
+    try:
+        import fitz  # PyMuPDF
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "PyMuPDF is not available; the PDF has no chapter bookmarks."
+        )
+        return False
+    try:
+        pdf = fitz.open(str(path))
+        try:
+            pdf.set_toc(toc)
+            tmp_path = str(path) + ".toc.tmp"
+            pdf.save(tmp_path, garbage=3, deflate=True)
+        finally:
+            pdf.close()
+        Path(tmp_path).replace(path)
+        return True
+    except Exception as exc:  # pragma: no cover - defensive
+        logging.getLogger(__name__).warning(
+            "Could not write PDF chapter bookmarks: %s", exc,
+        )
+        try:
+            Path(tmp_path).unlink(missing_ok=True)
+        except (OSError, UnboundLocalError):
+            pass
+        return False
+
+
 def _make_text_document(
     html: str,
     page_config: PageConfig,
@@ -1172,6 +1348,14 @@ _DIVIDER_MARKER = (
 # measurement layout can find the divider block without changing its
 # geometry.  It is stripped from the final rendered document.
 _DIVIDER_SENTINEL = "\u2060\u200b\u2060"
+# Chapter blocks carry ``data-mark="chapter"`` on their opening table so
+# the outline pass can read the chapter text back out of the markup.  The
+# inner div is identical to a divider's; only this attribute differs.
+_CHAPTER_BLOCK_RE = re.compile(
+    r'data-mark="chapter" style="[^"]*">.*?<div style="[^"]*">'
+    r"\u2060\u200b\u2060(.*?)</div>",
+    re.DOTALL,
+)
 # The forced-break sentinel must live in a root-level paragraph of its
 # own, placed immediately BEFORE the table (or header div) that has to
 # start a fresh page.  A bare sentinel text node before a table is not a
@@ -1487,8 +1671,14 @@ def _measure_layout(
         header_lines: list[tuple[float, float, float | None]] = []
         header_groups: list[tuple[int, int]] = []
         group_last_block = -1
+        # The show-header blocks are the only content at the configured
+        # header size; the chrome header band is drawn separately (not in
+        # this HTML body), so matching the size still isolates them.
+        header_size_match = _normalise_header_size_pt(
+            getattr(page_config, "show_header_font_size_pt", None)
+        )
         for i, (_text, fs, top, bottom) in enumerate(blocks):
-            if fs != _HEADER_FONT_SIZE_PT:
+            if abs(fs - header_size_match) > 0.5:
                 continue
             line_idx = len(header_lines)
             header_lines.append((top, bottom, next_top[i]))
@@ -2554,6 +2744,17 @@ def export_layout_pdf(
         # measurement pass and moved whole via native page breaks.
         html = _avoid_straddle_breaks(html, page_config, usable_h)
 
+        # Chapter bookmarks: resolve each chapter block's page (1-based)
+        # against the SAME pagination the render uses.  The final document
+        # drops the sentinel, but page *tops* are unaffected by that edit,
+        # so computing here (on the sentinel-bearing markup) is exact.
+        chapter_pages = _chapter_toc_pages(html, page_config, usable_h) if (
+            document.marks and any(
+                getattr(m, "kind", "divider") == "chapter"
+                for m in document.marks
+            )
+        ) else []
+
         doc = _make_text_document(html, page_config, usable_h)
         # Body-vs-chrome alignment: the body is translated by the
         # chrome margin floats below, so the document itself must add
@@ -2634,6 +2835,14 @@ def export_layout_pdf(
         raise LayoutPDFExportError(
             f"Failed to generate PDF: {exc}"
         ) from exc
+
+    # Chapter outline: written after the file exists, so a missing or
+    # failing PyMuPDF only costs the bookmarks, never the export.
+    if chapter_pages:
+        _write_pdf_outline(
+            output,
+            [[1, title, page] for title, page in chapter_pages],
+        )
 
     return output.resolve()
 

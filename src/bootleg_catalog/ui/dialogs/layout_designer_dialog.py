@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QSpinBox,
     QTabWidget,
@@ -50,6 +51,7 @@ from bootleg_catalog.core.layout_text import format_layout_lines, parse_layout_l
 from bootleg_catalog.core.show_grouper import group_by_show
 from bootleg_catalog.models.export_recording import ExportRecording
 from bootleg_catalog.models.layout_model import (
+    ElementStyle,
     LayoutModel,
     PageConfig,
     ScreenshotConfig,
@@ -183,6 +185,10 @@ class LayoutDesignerDialog(QDialog):
         self._current_screenshot_config = replace(layout.screenshot_config)
         self._current_header = layout.header
         self._current_footer = layout.footer
+        # Mark styles are layout-level (not PageConfig); the Page Setup
+        # dialog edits them and these fields feed the rebuilt result.
+        self._current_divider_style = layout.divider_header_style
+        self._current_chapter_style = layout.chapter_header_style
         self._result_layout: LayoutModel | None = None
         self._sample_recordings = sample_recordings or _make_sample_recordings()
         self._last_focused: QPlainTextEdit | None = None
@@ -851,6 +857,11 @@ class LayoutDesignerDialog(QDialog):
         dialog = PageSetupDialog(
             self._current_page_config,
             screenshot_config=self._current_screenshot_config,
+            layout_model=replace(
+                self._input_layout,
+                divider_header_style=self._current_divider_style,
+                chapter_header_style=self._current_chapter_style,
+            ),
             parent=self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -859,6 +870,21 @@ class LayoutDesignerDialog(QDialog):
         if result is not None:
             self._current_page_config = result
             self._preview_widget.set_page_config(result)
+        # Mark styles live on the layout; apply them so the preview (and
+        # a saved layout) picks up the new divider/chapter sizes.
+        divider_style = getattr(dialog, "result_divider_style", None)
+        chapter_style = getattr(dialog, "result_chapter_style", None)
+        if isinstance(divider_style, ElementStyle):
+            self._current_divider_style = divider_style
+        if isinstance(chapter_style, ElementStyle):
+            self._current_chapter_style = chapter_style
+        # A style change alters the preview's mark block sizes, so rebuild
+        # the preview the same way a page-config change does.
+        if (
+            isinstance(divider_style, ElementStyle)
+            or isinstance(chapter_style, ElementStyle)
+        ):
+            self._update_preview()
         # The screenshot sizing and the band background colours both live
         # in the preview document, so only a rebuilt document picks them
         # up.  The isinstance guard keeps a partially-mocked dialog from
@@ -916,6 +942,8 @@ class LayoutDesignerDialog(QDialog):
                 screenshot_config=self._current_screenshot_config,
                 header=self._current_header,
                 footer=self._current_footer,
+                divider_header_style=self._current_divider_style,
+                chapter_header_style=self._current_chapter_style,
             )
 
         self._result_layout = _build_result()
@@ -978,6 +1006,7 @@ class PageSetupDialog(QDialog):
         parent: QWidget | None = None,
         *,
         screenshot_config: ScreenshotConfig | None = None,
+        layout_model: LayoutModel | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(self.tr("Page Setup"))
@@ -986,10 +1015,30 @@ class PageSetupDialog(QDialog):
         self._initial_screenshots = (
             screenshot_config if screenshot_config is not None else ScreenshotConfig()
         )
+        # Mark styles live on the layout (not PageConfig); a caller that
+        # passes the layout gets an editor for them, otherwise the
+        # defaults (divider 14 bold, chapter 16 bold) are shown.
+        self._initial_layout = layout_model
+        self._result_divider_style: ElementStyle | None = None
+        self._result_chapter_style: ElementStyle | None = None
         self._result_page_config: PageConfig | None = None
         self._result_screenshot_config: ScreenshotConfig | None = None
 
-        layout = QVBoxLayout(self)
+        # The full form (Page + Fonts + Grouping + Screenshots +
+        # Backgrounds + Mark styles) is taller than a 1366x768 screen, so
+        # the fields live inside a scroll area while the OK/Cancel row
+        # stays pinned below it — always reachable, never scrolled away.
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        self._scroll = QScrollArea(self)
+        self._scroll.setObjectName("pageSetupScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll_content = QWidget()
+        self._scroll.setWidget(scroll_content)
+        outer_layout.addWidget(self._scroll, 1)
+
+        layout = QVBoxLayout(scroll_content)
 
         # --- Page: size, orientation, margins ---
         page_box = QGroupBox(self.tr("Page"))
@@ -1096,6 +1145,20 @@ class PageSetupDialog(QDialog):
                 self._header_font_warning, font.family()
             )
         )
+
+        # Show-header block size (the "Alegria" title above each show's
+        # recordings).  Independent of the chrome header band's fixed size.
+        fonts_layout.addWidget(
+            QLabel(self.tr("Show header size (pt):")), 4, 0
+        )
+        self._show_header_size_spin = QSpinBox(self)
+        self._show_header_size_spin.setObjectName("showHeaderSizeSpin")
+        self._show_header_size_spin.setRange(8, 24)
+        self._show_header_size_spin.setSingleStep(1)
+        self._show_header_size_spin.setValue(
+            int(round(getattr(page_config, "show_header_font_size_pt", 12)))
+        )
+        fonts_layout.addWidget(self._show_header_size_spin, 4, 1)
         layout.addWidget(fonts_box)
 
         # --- Grouping ---
@@ -1126,6 +1189,53 @@ class PageSetupDialog(QDialog):
         gap_row.addStretch(1)
         grouping_layout.addLayout(gap_row)
         layout.addWidget(grouping_box)
+
+        # --- Mark styles: divider and chapter headings ---
+        # Both mark kinds render as a shaded full-width block; a chapter
+        # is typically larger so it reads as a section break.  Size + bold
+        # are the only knobs the PDF/DOCX/Preview paths consume.
+        marks_box = QGroupBox(self.tr("Mark styles"))
+        marks_layout = QVBoxLayout(marks_box)
+
+        divider_style = getattr(self._initial_layout, "divider_header_style", None)
+        chapter_style = getattr(self._initial_layout, "chapter_header_style", None)
+
+        divider_row = QHBoxLayout()
+        divider_row.addWidget(QLabel(self.tr("Divider font size:")))
+        self._divider_size_spin = QSpinBox()
+        self._divider_size_spin.setObjectName("dividerFontSizeSpin")
+        self._divider_size_spin.setRange(6, 30)
+        self._divider_size_spin.setValue(
+            int(getattr(divider_style, "font_size", None) or 14)
+        )
+        divider_row.addWidget(self._divider_size_spin)
+        self._divider_bold_check = QCheckBox(self.tr("Bold"))
+        self._divider_bold_check.setObjectName("dividerBoldCheck")
+        self._divider_bold_check.setChecked(
+            True if divider_style is None else bool(divider_style.bold)
+        )
+        divider_row.addWidget(self._divider_bold_check)
+        divider_row.addStretch(1)
+        marks_layout.addLayout(divider_row)
+
+        chapter_row = QHBoxLayout()
+        chapter_row.addWidget(QLabel(self.tr("Chapter font size:")))
+        self._chapter_size_spin = QSpinBox()
+        self._chapter_size_spin.setObjectName("chapterFontSizeSpin")
+        self._chapter_size_spin.setRange(6, 30)
+        self._chapter_size_spin.setValue(
+            int(getattr(chapter_style, "font_size", None) or 16)
+        )
+        chapter_row.addWidget(self._chapter_size_spin)
+        self._chapter_bold_check = QCheckBox(self.tr("Bold"))
+        self._chapter_bold_check.setObjectName("chapterBoldCheck")
+        self._chapter_bold_check.setChecked(
+            True if chapter_style is None else bool(chapter_style.bold)
+        )
+        chapter_row.addWidget(self._chapter_bold_check)
+        chapter_row.addStretch(1)
+        marks_layout.addLayout(chapter_row)
+        layout.addWidget(marks_box)
 
         # --- Screenshots ---
         # Sizing for inline [Screenshot:N] blocks, shared by the preview
@@ -1264,17 +1374,24 @@ class PageSetupDialog(QDialog):
             self._update_bg_swatch(key)
         layout.addWidget(bg_box)
 
-        # --- Buttons ---
-        btn_row = QHBoxLayout()
+        # --- Buttons (pinned below the scroll, never scrolled away) ---
+        self._ok_btn = QPushButton(self.tr("OK"))
+        self._ok_btn.setObjectName("pageSetupOkButton")
+        self._ok_btn.setDefault(True)
+        self._ok_btn.clicked.connect(self._on_accept)
+        self._cancel_btn = QPushButton(self.tr("Cancel"))
+        self._cancel_btn.setObjectName("pageSetupCancelButton")
+        self._cancel_btn.clicked.connect(self.reject)
+        button_bar = QWidget()
+        btn_row = QHBoxLayout(button_bar)
         btn_row.addStretch()
-        ok_btn = QPushButton(self.tr("OK"))
-        ok_btn.setDefault(True)
-        ok_btn.clicked.connect(self._on_accept)
-        cancel_btn = QPushButton(self.tr("Cancel"))
-        cancel_btn.clicked.connect(self.reject)
-        btn_row.addWidget(ok_btn)
-        btn_row.addWidget(cancel_btn)
-        layout.addLayout(btn_row)
+        btn_row.addWidget(self._ok_btn)
+        btn_row.addWidget(self._cancel_btn)
+        outer_layout.addWidget(button_bar)
+
+        # Shrink to fit small screens (1366x768): the scroll area keeps
+        # the fields reachable even when the clamped height is short.
+        clamp_to_screen(self)
 
     @property
     def result_page_config(self) -> PageConfig | None:
@@ -1285,6 +1402,16 @@ class PageSetupDialog(QDialog):
     def result_screenshot_config(self) -> ScreenshotConfig | None:
         """The accepted ScreenshotConfig, or None if cancelled."""
         return self._result_screenshot_config
+
+    @property
+    def result_divider_style(self) -> ElementStyle | None:
+        """The accepted divider ElementStyle, or None if cancelled."""
+        return self._result_divider_style
+
+    @property
+    def result_chapter_style(self) -> ElementStyle | None:
+        """The accepted chapter ElementStyle, or None if cancelled."""
+        return self._result_chapter_style
 
     def _on_shot_layout_changed(self, value: str) -> None:
         """Show the photos-per-row control only for a grid layout."""
@@ -1395,6 +1522,34 @@ class PageSetupDialog(QDialog):
                 self._separate_audio_video_check.isChecked()
             ),
             recording_gap_px=self._recording_gap_spin.value(),
+            show_header_font_size_pt=float(
+                self._show_header_size_spin.value()
+            ),
+        )
+        # Mark styles: build a full ElementStyle carrying the initial
+        # style's other fields (color/italic) when one existed, otherwise
+        # a fresh style with just size + bold (the only knobs the UI edits).
+        base_divider = getattr(self._initial_layout, "divider_header_style", None)
+        base_chapter = getattr(self._initial_layout, "chapter_header_style", None)
+        divider_kwargs = (
+            base_divider.to_dict() if base_divider is not None else {}
+        )
+        chapter_kwargs = (
+            base_chapter.to_dict() if base_chapter is not None else {}
+        )
+        self._result_divider_style = ElementStyle(
+            **{
+                **divider_kwargs,
+                "font_size": self._divider_size_spin.value(),
+                "bold": self._divider_bold_check.isChecked(),
+            }
+        )
+        self._result_chapter_style = ElementStyle(
+            **{
+                **chapter_kwargs,
+                "font_size": self._chapter_size_spin.value(),
+                "bold": self._chapter_bold_check.isChecked(),
+            }
         )
         self._result_screenshot_config = replace(
             self._initial_screenshots,

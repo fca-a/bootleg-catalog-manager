@@ -305,9 +305,18 @@ class ExportPreviewWindow(QMainWindow):
         self._remove_btn.setEnabled(False)
         toolbar.addWidget(self._remove_btn)
 
-        self._add_divider_btn = QPushButton(self.tr("Add Divider\u2026"))
+        toolbar.addWidget(_make_toolbar_gap(toolbar_container))
+
+        # --- Marks group: free-position dividers and chapters ---
+        # Unlabelled on purpose: the group reads as just two buttons
+        # separated from the neighbours by the invisible toolbar gaps.
+        self._add_divider_btn = QPushButton(self.tr("+ Add Divider\u2026"))
         self._add_divider_btn.clicked.connect(self._on_add_divider)
         toolbar.addWidget(self._add_divider_btn)
+
+        self._add_chapter_btn = QPushButton(self.tr("+ Add Chapter\u2026"))
+        self._add_chapter_btn.clicked.connect(self._on_add_chapter)
+        toolbar.addWidget(self._add_chapter_btn)
 
         toolbar.addWidget(_make_toolbar_gap(toolbar_container))
 
@@ -480,6 +489,7 @@ class ExportPreviewWindow(QMainWindow):
             ("add_video", "Ctrl+Shift+V", self._on_add_video_recording),
             ("add_audio", "Ctrl+Shift+A", self._on_add_audio_recording),
             ("add_divider", "Ctrl+Shift+D", self._on_add_divider),
+            ("add_chapter", "Ctrl+Shift+H", self._on_add_chapter),
             ("move_up", "Alt+Up", lambda: self._move_selected_mark(-1)),
             ("move_down", "Alt+Down", lambda: self._move_selected_mark(1)),
             ("theme_white", "Ctrl+1", lambda: self._on_theme_shortcut("white")),
@@ -953,8 +963,8 @@ class ExportPreviewWindow(QMainWindow):
             return None
         return self._table_model.mark_index_at(rows[0])
 
-    def _on_add_divider(self) -> None:
-        """Add a free-position divider mark at the selected boundary."""
+    def _mark_insert_position(self) -> int:
+        """Where a new mark goes: selection, else the visible recording, else end."""
         session = self._service.session
         recordings = session.recordings
         position = len(recordings)
@@ -980,17 +990,26 @@ class ExportPreviewWindow(QMainWindow):
             visible_idx = self._preview_widget.current_recording_index()
             if visible_idx is not None:
                 position = max(0, min(visible_idx, len(recordings)))
-        text, ok = QInputDialog.getText(
-            self,
-            self.tr("Add Divider"),
-            self.tr("Divider text:"),
-        )
+        return position
+
+    def _add_mark_with_prompt(self, kind: str, title: str, prompt: str) -> None:
+        """Prompt for *kind* mark text and append it at the mark position."""
+        position = self._mark_insert_position()
+        text, ok = QInputDialog.getText(self, self.tr(title), self.tr(prompt))
         if not ok or not text.strip():
             return
         self._service.add_mark(
-            SessionMark(kind="divider", text=text, before_recording=position)
+            SessionMark(kind=kind, text=text.strip(), before_recording=position)
         )
         self._refresh()
+
+    def _on_add_divider(self) -> None:
+        """Add a free-position divider mark at the selected boundary."""
+        self._add_mark_with_prompt("divider", "Add Divider", "Divider text:")
+
+    def _on_add_chapter(self) -> None:
+        """Add a free-position chapter mark at the selected boundary."""
+        self._add_mark_with_prompt("chapter", "Add Chapter", "Chapter title:")
 
     def _edit_mark(self, mark_index: int) -> None:
         marks = self._service.session.marks

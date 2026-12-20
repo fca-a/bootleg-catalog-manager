@@ -5934,6 +5934,7 @@ class TestKeyboardShortcuts:
             "add_video": "Ctrl+Shift+V",
             "add_audio": "Ctrl+Shift+A",
             "add_divider": "Ctrl+Shift+D",
+            "add_chapter": "Ctrl+Shift+H",
             "move_up": "Alt+Up",
             "move_down": "Alt+Down",
             "theme_white": "Ctrl+1",
@@ -6293,8 +6294,15 @@ class TestAudioOnlyPaginationFill:
 # ---------------------------------------------------------------------------
 
 class TestPreviewHeaderFont:
+    """The show-header block uses the BODY family at the configurable size.
+
+    The chrome ``header_font`` belongs to the page chrome band, not the
+    show-header block, so a very heavy ``header_font`` must not affect
+    the show title.
+    """
+
     @staticmethod
-    def _header_font(header_font: str, body_font: str = "Segoe UI"):
+    def _header_font(body_font: str, header_font: str = "Segoe UI Black"):
         from bootleg_catalog.core.layout_resolver import LayoutResolver
         from bootleg_catalog.core.show_grouper import group_by_show
         from bootleg_catalog.models.export_recording import ExportRecording
@@ -6335,18 +6343,304 @@ class TestPreviewHeaderFont:
         assert header_op[0] == "line"
         return header_op[2]
 
-    def test_heavy_header_family_is_used_not_force_bodied(self, qt_app) -> None:
-        font = self._header_font("Segoe UI Black")
-        assert font.family() == "Segoe UI Black"
-        assert font.bold() is False, "a heavy face must not be double-bolded"
-
-    def test_normal_header_family_is_bold(self, qt_app) -> None:
+    def test_show_header_uses_body_family(self, qt_app) -> None:
+        """A heavy header_font does NOT leak into the show header."""
         font = self._header_font("Segoe UI")
         assert font.family() == "Segoe UI"
         assert font.bold() is True
 
-    def test_header_size_falls_back_to_thirteen(self, qt_app) -> None:
-        """No style on the header line keeps the 13 pt fallback."""
-        font = self._header_font("Segoe UI")
-        assert font.pointSizeF() == pytest.approx(13.0)
+    def test_heavy_body_face_not_double_bolded(self, qt_app) -> None:
+        font = self._header_font("Segoe UI Black")
+        assert font.family() == "Segoe UI Black"
+        assert font.bold() is False, "a heavy face must not be double-bolded"
 
+    def test_header_size_defaults_to_twelve(self, qt_app) -> None:
+        """No style on the header line uses the default 12 pt size."""
+        font = self._header_font("Segoe UI")
+        assert font.pointSizeF() == pytest.approx(12.0)
+
+    def test_show_header_size_follows_config(self, qt_app) -> None:
+        """The preview's show-header QFont honours show_header_font_size_pt."""
+        from bootleg_catalog.core.layout_resolver import LayoutResolver
+        from bootleg_catalog.core.show_grouper import group_by_show
+        from bootleg_catalog.models.export_recording import ExportRecording
+        from bootleg_catalog.models.layout_model import (
+            FieldType,
+            LayoutElement,
+            LayoutLine,
+            LayoutModel,
+            PageConfig,
+            ScreenshotConfig,
+        )
+        from bootleg_catalog.ui.widgets.export_preview_widget import (
+            PreviewWidget,
+        )
+
+        def fline(field: str) -> LayoutLine:
+            return LayoutLine(elements=[
+                LayoutElement(
+                    kind="field", content=field, field_type=FieldType.ARCHIVAL,
+                ),
+            ])
+
+        layout = LayoutModel(
+            name="H",
+            page_config=PageConfig(
+                body_font="Segoe UI", show_header_font_size_pt=20,
+            ),
+            screenshot_config=ScreenshotConfig(enabled=False),
+            show_header=[fline("Show")],
+            video_body=[fline("Date")],
+            audio_body=[fline("Date")],
+        )
+        rec = ExportRecording(
+            source_path="/a.flac", is_audio=True, show="Alegria",
+            screenshot_paths=[],
+        )
+        doc = LayoutResolver().resolve(layout, group_by_show([rec]))
+        widget = PreviewWidget()
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(doc)
+        font = widget._layouts[0].ops[0][2]
+        assert font.pointSizeF() == pytest.approx(20.0)
+
+
+class TestHeaderFooterDialogScroll:
+    def test_has_scroll_area(self, qt_app) -> None:
+        from PySide6.QtWidgets import QScrollArea
+
+        from bootleg_catalog.ui.dialogs.header_footer_dialog import (
+            HeaderFooterDialog,
+        )
+
+        dlg = HeaderFooterDialog(None, None)
+        scroll = dlg.findChild(QScrollArea, "headerFooterScroll")
+        assert scroll is not None
+        # OK/Cancel buttons live OUTSIDE the scroll (fixed, always reachable).
+        from PySide6.QtWidgets import QDialogButtonBox
+
+        buttons = dlg.findChild(QDialogButtonBox)
+        assert buttons is not None
+        assert scroll.widget() is not None
+        assert not scroll.widget().isAncestorOf(buttons)
+
+
+
+class TestChapterMarksUI:
+    def test_marks_group_holds_divider_and_chapter_buttons(
+        self, qt_app,
+    ) -> None:
+        win = ExportPreviewWindow(_make_service())
+        divider_text = win._add_divider_btn.text()
+        chapter_text = win._add_chapter_btn.text()
+        assert "Divider" in divider_text
+        assert "Chapter" in chapter_text
+        # The two buttons share one toolbar parent (the Marks group).
+        parent = win._add_chapter_btn.parentWidget()
+        assert win._add_divider_btn.parentWidget() is parent
+
+    def test_marks_group_has_no_visible_label(self, qt_app) -> None:
+        """The Marks group is unlabelled: no 'Marks'/'Marcas' QLabel."""
+        from PySide6.QtWidgets import QLabel
+
+        win = ExportPreviewWindow(_make_service())
+        assert not hasattr(win, "_marks_label")
+        labels = win.findChildren(QLabel)
+        texts = {lbl.text() for lbl in labels}
+        assert "Marks" not in texts
+        assert "Marcas" not in texts
+
+    def test_add_chapter_inserts_chapter_mark_at_selection(
+        self, qt_app,
+    ) -> None:
+        service = _make_service()
+        service.session.add_recording(_make_recording(source_path="C:/media/a.mkv"))
+        service.session.add_recording(_make_recording(source_path="C:/media/b.mkv"))
+        win = ExportPreviewWindow(service)
+        win._table.selectRow(1)  # the second recording
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.QInputDialog.getText",
+            return_value=("  Disc 2  ", True),
+        ):
+            win._add_chapter_btn.click()
+        assert service.session.mark_count == 1
+        mark = service.session.marks[0]
+        assert mark.kind == "chapter"
+        assert mark.text == "Disc 2"  # stripped
+        assert mark.before_recording == 1
+
+    def test_add_chapter_falls_back_to_end_when_nothing_selected(
+        self, qt_app,
+    ) -> None:
+        service = _make_service()
+        for i in range(3):
+            service.session.add_recording(
+                _make_recording(source_path=f"C:/media/r{i}.mkv")
+            )
+        win = ExportPreviewWindow(service)
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.PreviewWidget."
+            "current_recording_index",
+            return_value=None,
+        ), patch(
+            "bootleg_catalog.ui.export_preview_window.QInputDialog.getText",
+            return_value=("End", True),
+        ):
+            win._on_add_chapter()
+        assert service.session.marks[0].before_recording == 3
+
+    def test_add_chapter_empty_text_is_skipped(self, qt_app) -> None:
+        service = _make_service()
+        win = ExportPreviewWindow(service)
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.QInputDialog.getText",
+            return_value=("   ", True),
+        ):
+            win._on_add_chapter()
+        assert service.session.mark_count == 0
+        with patch(
+            "bootleg_catalog.ui.export_preview_window.QInputDialog.getText",
+            return_value=("ignored", False),
+        ):
+            win._on_add_chapter()
+        assert service.session.mark_count == 0
+
+    def test_table_row_item_returns_chapter_mark(self, qt_app) -> None:
+        from bootleg_catalog.core.export_session import SessionMark
+
+        service = _make_service()
+        service.session.add_recording(_make_recording(source_path="C:/media/a.mkv"))
+        service.session.insert_mark(SessionMark("chapter", "Act I", 0))
+        win = ExportPreviewWindow(service)
+        kind, payload = win._table_model.row_item(0)
+        assert kind == "mark"
+        assert payload.kind == "chapter"
+        assert payload.text == "Act I"
+
+    def test_chapter_row_is_labelled_and_bold(self, qt_app) -> None:
+        from PySide6.QtCore import Qt
+        from bootleg_catalog.core.export_session import SessionMark
+
+        service = _make_service()
+        service.session.add_recording(_make_recording(source_path="C:/media/a.mkv"))
+        service.session.insert_mark(SessionMark("chapter", "Act I", 0))
+        service.session.insert_mark(SessionMark("divider", "Break", 1))
+        model = ExportPreviewWindow(service)._table_model
+        assert model.index(0, 1).data() == "Chapter"
+        assert model.index(2, 1).data() == "Divider"
+        chapter_font = model.data(
+            model.index(0, 0), Qt.ItemDataRole.FontRole
+        )
+        divider_font = model.data(
+            model.index(2, 0), Qt.ItemDataRole.FontRole
+        )
+        assert chapter_font is not None and chapter_font.bold()
+        assert divider_font is None
+
+
+class TestPreviewChapterBlock:
+    def _doc(self):
+        from bootleg_catalog.core.export_session import SessionMark
+        from bootleg_catalog.core.field_resolver import (
+            ResolvedElement,
+            ResolvedLine,
+        )
+        from bootleg_catalog.models.export_recording import ExportRecording
+        from bootleg_catalog.models.layout_model import (
+            FieldType,
+            LayoutElement,
+            LayoutLine,
+            LayoutModel,
+            PageConfig,
+            ScreenshotConfig,
+        )
+        from bootleg_catalog.models.resolved_export import (
+            ResolvedExportDocument,
+            ResolvedRecording,
+            ResolvedShowSection,
+        )
+
+        def fl(content):
+            return LayoutLine(
+                elements=[
+                    LayoutElement(
+                        kind="field", content=content,
+                        field_type=FieldType.ARCHIVAL,
+                    )
+                ]
+            )
+
+        layout = LayoutModel(
+            name="C",
+            page_config=PageConfig(),
+            screenshot_config=ScreenshotConfig(enabled=False),
+            show_header=[fl("Show")],
+            video_body=[fl("Duration")],
+            audio_body=[fl("Duration")],
+        )
+        recs = [
+            ResolvedRecording(
+                recording=ExportRecording(
+                    source_path=f"/a{i}.mkv", show="A", duration=3600.0,
+                ),
+                lines=[
+                    ResolvedLine(elements=[ResolvedElement(text=f"Row {i}")])
+                ],
+            )
+            for i in range(2)
+        ]
+        section = ResolvedShowSection(
+            show_name="A",
+            header_lines=[
+                ResolvedLine(elements=[ResolvedElement(text="A")])
+            ],
+            recordings=recs,
+        )
+        marks = [
+            SessionMark(kind="chapter", text="Chapter One", before_recording=0),
+            SessionMark(kind="divider", text="A divider", before_recording=1),
+        ]
+        return ResolvedExportDocument(
+            layout=layout,
+            show_sections=[section],
+            separator=None,
+            marks=marks,
+        )
+
+    def _mark_ops(self, widget) -> dict:
+        ops = {}
+        for layout in widget._layouts:
+            for op in layout.ops:
+                if op[0] == "divider":
+                    ops[op[1]] = op
+        return ops
+
+    def _widget(self, doc) -> "PreviewWidget":
+        widget = PreviewWidget()
+        # 100% so font point sizes map 1:1 (Fit Width scales them).
+        widget._zoom_combo.setCurrentText("100%")
+        widget.set_document(doc)
+        return widget
+
+    def test_chapter_block_is_bigger_and_shaded(self, qt_app) -> None:
+        widget = self._widget(self._doc())
+        ops = self._mark_ops(widget)
+        chapter = ops["Chapter One"]
+        divider = ops["A divider"]
+        # Chapter text is larger than a divider's.
+        assert chapter[2].pointSizeF() > divider[2].pointSizeF()
+        assert chapter[2].pointSizeF() == pytest.approx(16.0)
+        assert divider[2].pointSizeF() == pytest.approx(14.0)
+        # Both carry the show-header background (block look).
+        assert chapter[3] == divider[3]
+        assert chapter[3]
+
+    def test_chapter_block_follows_chapter_style(self, qt_app) -> None:
+        from bootleg_catalog.models.layout_model import ElementStyle
+
+        doc = self._doc()
+        doc.layout.chapter_header_style = ElementStyle(font_size=24, bold=False)
+        widget = self._widget(doc)
+        chapter = self._mark_ops(widget)["Chapter One"]
+        assert chapter[2].pointSizeF() == pytest.approx(24.0)
+        assert chapter[2].bold() is False

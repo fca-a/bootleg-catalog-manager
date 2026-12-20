@@ -265,6 +265,11 @@ class PageConfig:
     # pixels; the PDF uses it as the wrapper's bottom margin and the
     # Preview as the recording-to-recording spacer.  0 = no gap.
     recording_gap_px: int = 12
+    # Point size of the show-header block ("Alegria" title).  This is the
+    # BODY-font title that sits above each show's recordings — distinct
+    # from the chrome header band, whose size is fixed.  The PDF and the
+    # Preview both read it; 12 pt reproduces the older, smaller look.
+    show_header_font_size_pt: float = 12
 
     def __post_init__(self) -> None:
         self.width_mm, self.height_mm = page_size_dimensions_mm(
@@ -284,6 +289,12 @@ class PageConfig:
         except (TypeError, ValueError):
             gap = 12
         self.recording_gap_px = max(0, gap)
+        # Show-header size: keep a hand-edited payload from breaking load.
+        try:
+            size = float(self.show_header_font_size_pt)
+        except (TypeError, ValueError):
+            size = 12.0
+        self.show_header_font_size_pt = size if size > 0 else 12.0
 
     def effective_margins_mm(self) -> tuple[float, float, float, float]:
         """Return ``(top, right, bottom, left)`` effective margins in mm.
@@ -578,6 +589,9 @@ class LayoutModel:
     # 14 pt bold divider.  Serialised only when set so older layouts
     # load unchanged.
     divider_header_style: ElementStyle | None = None
+    # Style for free-position chapter marks; ``None`` means the default
+    # 16 pt bold chapter heading.  Also serialised only when set.
+    chapter_header_style: ElementStyle | None = None
 
     # -- Serialisation ---------------------------------------------------
 
@@ -597,6 +611,8 @@ class LayoutModel:
             d["footer"] = self.footer.to_dict()
         if self.divider_header_style is not None:
             d["divider_header_style"] = self.divider_header_style.to_dict()
+        if self.chapter_header_style is not None:
+            d["chapter_header_style"] = self.chapter_header_style.to_dict()
         return d
 
     def to_json(self, indent: int = 2) -> str:
@@ -610,6 +626,7 @@ class LayoutModel:
         raw_header = data.get("header")
         raw_footer = data.get("footer")
         raw_divider_style = data.get("divider_header_style")
+        raw_chapter_style = data.get("chapter_header_style")
         if "video_body" in data:
             video_raw = data.get("video_body", [])
             audio_raw = data.get("audio_body", [])
@@ -632,6 +649,11 @@ class LayoutModel:
             divider_header_style=(
                 ElementStyle.from_dict(raw_divider_style)
                 if isinstance(raw_divider_style, dict)
+                else None
+            ),
+            chapter_header_style=(
+                ElementStyle.from_dict(raw_chapter_style)
+                if isinstance(raw_chapter_style, dict)
                 else None
             ),
         )

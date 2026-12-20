@@ -58,10 +58,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
+
+from bootleg_catalog.ui.screen_fit import clamp_to_screen
 
 from bootleg_catalog.models.layout_model import (
     FooterConfig,
@@ -141,7 +144,20 @@ class HeaderFooterDialog(QDialog):
         self._result_header: HeaderConfig | None = None
         self._result_footer: FooterConfig | None = None
 
-        layout = QVBoxLayout(self)
+        # Two per-slot groups (Header + Footer, three slots each) can be
+        # taller than a 1366x768 screen.  The groups live in a scroll area
+        # so the OK/Cancel row — pinned below it — stays reachable.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self._scroll = QScrollArea(self)
+        self._scroll.setObjectName("headerFooterScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll_content = QWidget()
+        self._scroll.setWidget(scroll_content)
+        outer.addWidget(self._scroll, 1)
+
+        layout = QVBoxLayout(scroll_content)
 
         self._header_side = self._build_group("Header", "header", with_scope=True)
         self._footer_side = self._build_group("Footer", "footer", with_scope=False)
@@ -149,7 +165,7 @@ class HeaderFooterDialog(QDialog):
         layout.addWidget(self._footer_side.group)
         layout.addStretch()
 
-        # --- Buttons ---
+        # --- Buttons (fixed below the scroll) ---
         self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel,
@@ -157,7 +173,7 @@ class HeaderFooterDialog(QDialog):
         )
         self._buttons.accepted.connect(self._on_accept)
         self._buttons.rejected.connect(self.reject)
-        layout.addWidget(self._buttons)
+        outer.addWidget(self._buttons)
 
         # Populate from the input configs (read-only), then make the
         # child controls follow the Enabled checkboxes and slot kinds.
@@ -177,6 +193,10 @@ class HeaderFooterDialog(QDialog):
         for side in (self._header_side, self._footer_side):
             for key in _SLOT_SIDES:
                 self._apply_slot_mode(side.prefix, key)
+
+        # Shrink to fit small screens; the scroll area keeps every slot
+        # reachable even when the clamped height is short.
+        clamp_to_screen(self)
 
     # -- Result accessors -------------------------------------------------
 

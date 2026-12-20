@@ -367,6 +367,31 @@ class TestBackgroundColors:
             PageConfig.from_dict({}).show_header_background_color is None
         )
 
+    def test_show_header_font_size_default_and_round_trip(self) -> None:
+        from bootleg_catalog.models.layout_model import PageConfig
+
+        assert PageConfig().show_header_font_size_pt == 12
+        config = PageConfig(show_header_font_size_pt=16)
+        restored = PageConfig.from_dict(config.to_dict())
+        assert restored.show_header_font_size_pt == 16
+
+    def test_show_header_font_size_missing_key_defaults(self) -> None:
+        from bootleg_catalog.models.layout_model import PageConfig
+
+        data = PageConfig().to_dict()
+        del data["show_header_font_size_pt"]
+        assert PageConfig.from_dict(data).show_header_font_size_pt == 12
+
+    def test_show_header_font_size_garbage_falls_back(self) -> None:
+        from bootleg_catalog.models.layout_model import PageConfig
+
+        assert PageConfig(
+            show_header_font_size_pt="nope"
+        ).show_header_font_size_pt == 12
+        assert PageConfig(
+            show_header_font_size_pt=0
+        ).show_header_font_size_pt == 12
+
     def test_roundtrip_and_invalid_falls_back_to_none(self) -> None:
         pc = PageConfig(
             page_background_color="#112233",
@@ -830,3 +855,27 @@ def test_divider_header_style_round_trips_and_is_omitted_when_none() -> None:
     assert restored.divider_header_style.bold is True
     assert restored.divider_header_style.italic is True
     assert restored.divider_header_style.color == "#FF0000"
+
+
+def test_chapter_header_style_round_trips_and_is_omitted_when_none() -> None:
+    from bootleg_catalog.models.layout_model import ElementStyle, LayoutModel
+
+    layout = LayoutModel(name="L", show_header=[], video_body=[])
+    assert "chapter_header_style" not in layout.to_dict()
+    assert layout.chapter_header_style is None
+    layout.chapter_header_style = ElementStyle(
+        font_size=20, bold=True, italic=False, color="#00FF00"
+    )
+    restored = LayoutModel.from_json(layout.to_json())
+    assert restored.chapter_header_style is not None
+    assert restored.chapter_header_style.font_size == 20
+    assert restored.chapter_header_style.bold is True
+    assert restored.chapter_header_style.color == "#00FF00"
+
+
+def test_missing_chapter_header_style_loads_as_none() -> None:
+    from bootleg_catalog.models.layout_model import LayoutModel
+
+    data = LayoutModel(name="L", show_header=[], video_body=[]).to_dict()
+    data.pop("chapter_header_style", None)
+    assert LayoutModel.from_dict(data).chapter_header_style is None

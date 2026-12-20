@@ -19,6 +19,7 @@ from __future__ import annotations
 import gc
 import os
 import re
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1073,15 +1074,15 @@ class TestShowHeaderRendering:
         assert "HDR2010" in text
         assert "BODYMARKER8" in text
 
-    def test_plain_show_header_forced_bold_at_13pt(
+    def test_plain_show_header_forced_bold_at_default_size(
         self, tmp_path: Path,
     ) -> None:
-        """The Show Header renders bold at 13 pt with NO element style.
+        """The Show Header renders bold at the default size, no style.
 
-        The preview builds header fonts at fallback_size=13 and forces
-        bold on the last header line (the section title); the export
-        must match — a plain ``[Show]`` title reaches the page bold at
-        13 pt whatever element styles it carries.
+        The preview builds header fonts at ``show_header_font_size_pt``
+        (default 12) and forces bold on the last header line (the section
+        title); the export must match — a plain ``[Show]`` title reaches
+        the page bold at that size whatever element styles it carries.
         """
         section = ResolvedShowSection(
             show_name="Plain Header",
@@ -1101,7 +1102,7 @@ class TestShowHeaderRendering:
 
         style = _enclosing_style(html, "HDRPLAIN")
         assert "font-weight:bold;" in style
-        assert "font-size:13pt;" in style
+        assert "font-size:12pt;" in style
         assert "color:#000000;" in style
 
     def test_header_last_line_bold_only(self, tmp_path: Path) -> None:
@@ -1162,7 +1163,7 @@ class TestShowHeaderRendering:
         )
         style = _enclosing_style(html, "HDRDIV")
         assert "font-weight:bold;" in style
-        assert "font-size:13pt;" in style
+        assert "font-size:12pt;" in style
         # Nothing anywhere in the document may override that weight.
         assert "font-weight:normal" not in html
         assert "font-weight:400" not in html
@@ -1195,7 +1196,7 @@ class TestShowHeaderRendering:
         assert "background-color" not in html
         style = _enclosing_style(html, "HDRBAND")
         assert "font-weight:bold;" in style
-        assert "font-size:13pt;" in style
+        assert "font-size:12pt;" in style
 
     def test_show_header_band_uses_plain_div(
         self, tmp_path: Path,
@@ -1424,7 +1425,8 @@ class TestHighlightAndColourRendering:
         Supersedes the fpdf2-era "header always black" rule: the
         preview renders header lines through the same per-element span
         renderer as body text, and the export must match it exactly.
-        The header div itself stays black/13pt for unstyled runs.
+        The header div itself stays black at the configured size for
+        unstyled runs.
         """
         section = ResolvedShowSection(
             show_name="Styled Header",
@@ -1453,7 +1455,7 @@ class TestHighlightAndColourRendering:
         assert div_start != -1, "the header line must sit in a styled div"
         div_style = html[div_start + 8:html.index('"', div_start + 8)]
         assert "color:#000000;" in div_style
-        assert "font-size:13pt;" in div_style
+        assert "font-size:12pt;" in div_style
 
     def test_bold_marker_show_header_reaches_markup(self, tmp_path: Path) -> None:
         """`**Bold Header**` from the layout parser reaches ``<b>``.
@@ -3490,7 +3492,7 @@ class TestFontApplication:
         assert "font-family:&quot;Arial&quot;" in html
 
     def test_header_band_uses_custom_header_font(self, tmp_path: Path) -> None:
-        """The header band and title rows draw with header_font."""
+        """The chrome band uses header_font; the show title uses body_font."""
         header = HeaderConfig(
             enabled=True, scope="all", center=TextSlot(text="Header Chrome"),
         )
@@ -3508,8 +3510,11 @@ class TestFontApplication:
             op for op in bands[0]["ops"] if op.kind == "text"
         )
         assert text_op.family == "Arial"
-        # ...and the show title rows (body_font stays "Helvetica").
-        assert "Arial" in _enclosing_style(html, "Test Show")
+        # ...but the show-header title block uses the BODY family
+        # ("Helvetica" here), not the chrome header face.
+        show_style = _enclosing_style(html, "Test Show")
+        assert "Helvetica" in show_style
+        assert "Arial" not in show_style
 
     def test_missing_font_family_still_exports(self, tmp_path: Path) -> None:
         """An uninstalled family exports anyway — Qt falls back.
@@ -3825,12 +3830,15 @@ class TestHeavyHeaderFont:
         assert _is_heavy_font(None) is False
         assert _is_heavy_font("") is False
 
-    def _header_div(self, header_font: str) -> str:
+    def _header_div(self, body_font: str) -> str:
+        # The show-header block now draws with the BODY family, so the
+        # heavy-face guard runs on ``body_font``.  ``header_font`` (the
+        # chrome band face) is irrelevant to this block.
         from bootleg_catalog.core.layout_resolver import LayoutResolver
         from bootleg_catalog.core.show_grouper import group_by_show
         from bootleg_catalog.models.layout_model import PageConfig
 
-        page_config = PageConfig(body_font="Segoe UI", header_font=header_font)
+        page_config = PageConfig(body_font=body_font, header_font="Arial")
         layout = _make_layout()
         layout.page_config = page_config
         rec = _make_recording(show="Alegria")
@@ -3925,6 +3933,98 @@ class TestRecordingGap:
         assert dlg.result_page_config.recording_gap_px == 18
 
 
+class TestShowHeaderFontSize:
+    """The show-header block size is configurable (default 12 pt)."""
+
+    @staticmethod
+    def _show_header_div(page_config: PageConfig) -> str:
+        from bootleg_catalog.models.layout_model import HeaderConfig, TextSlot
+
+        header = HeaderConfig(
+            enabled=True, scope="all", center=TextSlot(text="CHROME"),
+        )
+        doc = _make_document(
+            show_name="Alegria", header=header, page_config=page_config,
+        )
+        html = build_document_html(doc)
+        return _enclosing_style(html, "Alegria")
+
+    def test_default_size_is_twelve(self) -> None:
+        style = self._show_header_div(PageConfig(body_font="Segoe UI"))
+        assert "font-size:12pt;" in style
+
+    def test_configured_size_reaches_markup(self) -> None:
+        style = self._show_header_div(
+            PageConfig(body_font="Segoe UI", show_header_font_size_pt=18)
+        )
+        assert "font-size:18pt;" in style
+        assert "font-size:12pt;" not in style
+
+    def test_fractional_size_formats_cleanly(self) -> None:
+        style = self._show_header_div(
+            PageConfig(body_font="Segoe UI", show_header_font_size_pt=13.5)
+        )
+        assert "font-size:13.5pt;" in style
+
+    def test_family_still_body_and_bold(self) -> None:
+        """Size is configurable; family stays body_font and bold."""
+        style = self._show_header_div(
+            PageConfig(
+                body_font="Segoe UI",
+                header_font="Segoe UI Black",
+                show_header_font_size_pt=15,
+            )
+        )
+        assert "font-family:&quot;Segoe UI&quot;" in style
+        assert "Segoe UI Black" not in style
+        assert "font-weight:bold" in style
+
+    def test_chrome_header_size_is_untouched(self) -> None:
+        """The chrome band's font size is not driven by this setting."""
+        from bootleg_catalog.core.layout_pdf_exporter import (
+            _CHROME_STANDARD_PT,
+        )
+
+        # The <head> block declares the chrome family on h1/h2/.header;
+        # the show-header size lives only on the inner div, so a large
+        # setting must not leak into the chrome rule.
+        html = build_document_html(
+            _make_document(
+                page_config=PageConfig(
+                    body_font="Segoe UI",
+                    header_font="Segoe UI",
+                    show_header_font_size_pt=24,
+                ),
+            )
+        )
+        assert "h1, h2, .header { font-family: 'Segoe UI'" in html
+        # The chrome size constant is independent of the setting.
+        assert _CHROME_STANDARD_PT != 24
+
+    def test_page_setup_spin_loads_and_saves(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            PageSetupDialog,
+        )
+
+        dlg = PageSetupDialog(PageConfig(show_header_font_size_pt=17))
+        assert dlg._show_header_size_spin.value() == 17
+        assert dlg._show_header_size_spin.minimum() == 8
+        assert dlg._show_header_size_spin.maximum() == 24
+
+        dlg._show_header_size_spin.setValue(10)
+        with patch.object(dlg, "accept"):
+            dlg._on_accept()
+        assert dlg.result_page_config.show_header_font_size_pt == 10
+
+    def test_page_setup_spin_defaults_to_twelve(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            PageSetupDialog,
+        )
+
+        dlg = PageSetupDialog(PageConfig())
+        assert dlg._show_header_size_spin.value() == 12
+
+
 # ---------------------------------------------------------------------------
 # Preview / PDF parity: header family and inter-recording gap
 # ---------------------------------------------------------------------------
@@ -4012,8 +4112,13 @@ def _preview_recording_gap(doc, qt_app) -> int:
 class TestPreviewPDFParity:
     """The Export Preview and the PDF must agree on the things users see."""
 
-    def test_header_family_matches_pdf(self, qt_app) -> None:
-        """Preview resolves the same header family the PDF declares."""
+    def test_show_header_family_matches_pdf(self, qt_app) -> None:
+        """The show-header block uses the BODY family in both views.
+
+        The chrome ``header_font`` no longer drives the show-header
+        block; both the PDF and the preview draw it with the resolved
+        body family at 13 pt bold.
+        """
         from PySide6.QtWidgets import QComboBox
 
         from bootleg_catalog.core.layout_pdf_exporter import _load_font
@@ -4021,19 +4126,26 @@ class TestPreviewPDFParity:
             PreviewWidget,
         )
 
-        for header_font in ("Segoe UI Black", "Segoe UI", "Arial", "Helvetica"):
+        for body_font in ("Segoe UI", "Arial", "Helvetica"):
             page_config = PageConfig(
-                body_font="Segoe UI", header_font=header_font
+                body_font=body_font, header_font="Segoe UI Black"
             )
-            doc = _two_audio_recordings(page_config)
-            expected = _load_font(header_font)
+            # ``_make_document`` puts the show name in the header line, so
+            # "Test Show" is a unique marker for the show-header block.
+            doc = _make_document(show_name="Test Show", page_config=page_config)
+            expected = _load_font(body_font)
 
-            # PDF: the header div names the resolved family.
+            # PDF: the show-header div names the resolved BODY family,
+            # never the chrome header face.
             html = build_document_html(doc)
-            assert expected in html, f"{expected!r} missing from PDF header"
+            show_div = _enclosing_style(html, "Test Show")
+            assert f"font-family:&quot;{expected}&quot;" in show_div
+            assert "Segoe UI Black" not in show_div
+            assert "font-weight:bold" in show_div
+            assert "12pt" in show_div
 
             # Preview: the first flowed op is the header line; its QFont
-            # family must be the SAME resolved family.
+            # family must be the SAME resolved body family.
             widget = PreviewWidget()
             widget.show()
             widget.resize(900, 900)
@@ -4043,9 +4155,35 @@ class TestPreviewPDFParity:
             header_op = widget._layouts[0].ops[0]
             assert header_op[0] == "line"
             assert header_op[2].family() == expected
+            assert header_op[2].bold() is True
             widget.close()
             for _ in range(3):
                 qt_app.processEvents()
+
+    def test_chrome_header_family_matches_pdf(self, tmp_path: Path) -> None:
+        """The page-chrome header band still draws with header_font."""
+        from bootleg_catalog.models.layout_model import (
+            HeaderConfig,
+            TextSlot,
+        )
+
+        for header_font in ("Segoe UI Black", "Arial"):
+            header = HeaderConfig(
+                enabled=True, scope="all",
+                center=TextSlot(text="Header Chrome"),
+            )
+            doc = _make_document(
+                header=header,
+                page_config=PageConfig(
+                    body_font="Segoe UI", header_font=header_font,
+                ),
+            )
+            result, _html, bands = _capture_chrome_ops(
+                doc, tmp_path / f"chrome_{header_font.split()[0]}.pdf",
+            )
+            assert _assert_pdf_created(result) == 1
+            text_op = next(op for op in bands[0]["ops"] if op.kind == "text")
+            assert text_op.family == header_font
 
     def test_preview_gap_matches_pdf_with_block_background(self, qt_app) -> None:
         """A block-background document's preview gap equals the PDF gap.
@@ -4145,3 +4283,160 @@ class TestShowNameIsDocumentDriven:
             separator=None,
         )
         assert show_name in build_document_html(doc)
+
+def _chapter_export_doc(chapter_positions, n_records=60):
+    """A multi-page document with a chapter mark before each given index."""
+    import sys
+
+    from bootleg_catalog.core.export_session import SessionMark
+    from bootleg_catalog.models.export_recording import ExportRecording
+    from bootleg_catalog.models.layout_model import (
+        FieldType,
+        LayoutElement,
+        LayoutLine,
+        LayoutModel,
+        PageConfig,
+        ScreenshotConfig,
+    )
+    from bootleg_catalog.models.resolved_export import (
+        ResolvedExportDocument,
+        ResolvedRecording,
+        ResolvedShowSection,
+    )
+    from bootleg_catalog.core.field_resolver import ResolvedElement, ResolvedLine
+
+    layout = LayoutModel(
+        name="Chapters",
+        page_config=PageConfig(),
+        screenshot_config=ScreenshotConfig(enabled=False),
+        show_header=[LayoutLine(elements=[LayoutElement(
+            kind="field", content="Show", field_type=FieldType.ARCHIVAL)])],
+        video_body=[LayoutLine(elements=[LayoutElement(
+            kind="field", content="Duration", field_type=FieldType.TECHNICAL)])],
+    )
+    recs = [
+        ResolvedRecording(
+            recording=ExportRecording(
+                source_path=f"/a{i}.mkv", show="A", duration=3600.0,
+            ),
+            lines=[ResolvedLine(elements=[ResolvedElement(text=f"Row {i}")])],
+        )
+        for i in range(n_records)
+    ]
+    section = ResolvedShowSection(
+        show_name="A",
+        header_lines=[ResolvedLine(elements=[ResolvedElement(text="A")])],
+        recordings=recs,
+    )
+    marks = [
+        SessionMark(kind="chapter", text=f"Chapter {i}", before_recording=pos)
+        for i, pos in enumerate(chapter_positions)
+    ]
+    return ResolvedExportDocument(
+        layout=layout,
+        show_sections=[section],
+        separator=None,
+        marks=marks,
+    )
+
+
+class TestChapterMarkPDF:
+    def test_chapter_block_uses_bigger_style(self) -> None:
+        doc = _chapter_export_doc([0])
+        html = build_document_html(doc)
+        # Chapter block carries the chapter style (default 16 pt bold),
+        # a divider would carry 14 pt.
+        assert '<table width="100%" border="0" cellspacing="0" cellpadding="0"' \
+               ' data-mark="chapter" style="' in html
+        assert "font-size:16pt" in html
+
+    def test_real_fitz_toc_matches_rendered_pages(self, tmp_path) -> None:
+        """End-to-end: the written PDF's outline points at the real pages."""
+        import fitz
+
+        from bootleg_catalog.core.layout_pdf_exporter import (
+            _chapter_toc_pages,
+            build_document_html,
+            export_layout_pdf,
+            usable_height_px,
+        )
+
+        doc = _chapter_export_doc([0, 50])
+        # Ground truth: the pages the layout engine computes for each
+        # chapter against the exact markup the renderer lays out.
+        html = build_document_html(doc)
+        expected = _chapter_toc_pages(
+            html, doc.layout.page_config,
+            float(usable_height_px(doc.layout.page_config)),
+        )
+        assert [t for t, _ in expected] == ["Chapter 0", "Chapter 1"]
+
+        out = tmp_path / "chapters.pdf"
+        export_layout_pdf(doc, out)
+
+        # The outline must survive a round-trip through the real file and
+        # point at exactly those pages (level 1 = top-level bookmark).
+        with fitz.open(str(out)) as pdf:
+            toc = pdf.get_toc()
+            assert toc == [[1, t, p] for t, p in expected], toc
+            assert 1 <= toc[0][2] <= pdf.page_count
+            assert 1 <= toc[1][2] <= pdf.page_count
+            # The two chapters must land on different pages for this to be
+            # a meaningful page-mapping check.
+            assert toc[0][2] != toc[1][2]
+
+    def test_set_toc_called_with_layout_pages(self, tmp_path, monkeypatch) -> None:
+        from unittest.mock import MagicMock
+
+        import bootleg_catalog.core.layout_pdf_exporter as exporter
+
+        fake_pdf = MagicMock()
+        fake_fitz = MagicMock()
+        fake_fitz.open.return_value = fake_pdf
+        monkeypatch.setitem(sys.modules, "fitz", fake_fitz)
+
+        doc = _chapter_export_doc([0])
+        out = tmp_path / "toc.pdf"
+        exporter.export_layout_pdf(doc, out)
+
+        assert fake_fitz.open.called
+        fake_pdf.set_toc.assert_called_once()
+        toc = fake_pdf.set_toc.call_args.args[0]
+        assert toc[0][0] == 1
+        assert toc[0][1] == "Chapter 0"
+        assert toc[0][2] == 1
+        fake_pdf.save.assert_called_once()
+        fake_pdf.close.assert_called_once()
+
+    def test_missing_fitz_still_exports_without_toc(
+        self, tmp_path, monkeypatch,
+    ) -> None:
+        import bootleg_catalog.core.layout_pdf_exporter as exporter
+
+        # ``None`` in sys.modules makes ``import fitz`` raise ImportError,
+        # exactly like a machine without PyMuPDF installed.
+        monkeypatch.setitem(sys.modules, "fitz", None)
+
+        doc = _chapter_export_doc([0, 50])
+        out = tmp_path / "nofitz.pdf"
+        exporter.export_layout_pdf(doc, out)
+        assert out.is_file() and out.stat().st_size > 0
+
+    def test_divider_only_pdf_has_no_outline(self, tmp_path) -> None:
+        import fitz
+
+        from bootleg_catalog.core.export_session import SessionMark
+        from bootleg_catalog.core.layout_pdf_exporter import export_layout_pdf
+
+        doc = _chapter_export_doc([0])
+        # Replace the chapter with a divider: no outline should be written.
+        doc = ResolvedExportDocument(
+            layout=doc.layout,
+            show_sections=doc.show_sections,
+            separator=None,
+            marks=[SessionMark(kind="divider", text="Just a divider", before_recording=0)],
+        )
+        out = tmp_path / "divider.pdf"
+        export_layout_pdf(doc, out)
+        with fitz.open(str(out)) as pdf:
+            assert pdf.get_toc() == []

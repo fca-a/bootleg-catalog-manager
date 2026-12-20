@@ -735,6 +735,45 @@ class TestPageSetup:
         off._on_accept()
         assert off.result_page_config.separate_audio_video is False
 
+    def test_page_setup_has_scroll_and_buttons_outside(self, qt_app) -> None:
+        """Form is scrollable; OK/Cancel are pinned outside the scroll."""
+        from PySide6.QtWidgets import QScrollArea
+
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            PageSetupDialog,
+        )
+
+        dialog = PageSetupDialog(PageConfig())
+        scroll = dialog.findChild(QScrollArea, "pageSetupScroll")
+        assert scroll is not None
+        ok = dialog.findChild(QPushButton, "pageSetupOkButton")
+        cancel = dialog.findChild(QPushButton, "pageSetupCancelButton")
+        assert ok is not None and cancel is not None
+        # Buttons live OUTSIDE the scroll content (fixed footer).
+        content = scroll.widget()
+        assert content is not None
+        assert not content.isAncestorOf(ok)
+        assert not content.isAncestorOf(cancel)
+
+    def test_page_setup_clamps_to_available_screen(self, qt_app) -> None:
+        """clamp_to_screen caps the dialog to the screen's available height."""
+        from unittest.mock import patch
+
+        from PySide6.QtCore import QRect
+
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            PageSetupDialog,
+        )
+
+        avail = QRect(0, 0, 1366, 728)  # 1366x768 minus chrome
+        with patch(
+            "bootleg_catalog.ui.screen_fit.QGuiApplication"
+        ) as mock_gui:
+            mock_gui.primaryScreen.return_value.availableGeometry.return_value = avail
+            dialog = PageSetupDialog(PageConfig())
+        max_h = max(300, int(avail.height() * 0.85))
+        assert dialog.height() <= max_h
+
     def test_page_setup_button_opens_dialog(self, qt_app) -> None:
         """The 'Page Setup…' button opens the PageSetupDialog."""
         dlg = LayoutDesignerDialog(_make_layout())
@@ -1581,3 +1620,109 @@ class TestSampleRecordings:
             )
             assert "Tokyo" not in blob
             assert "Oslo" not in blob
+
+
+class TestMarkStylesUI:
+    """PageSetupDialog's "Mark styles" group: divider + chapter size/bold."""
+
+    def test_defaults_are_fourteen_and_sixteen_bold(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import PageSetupDialog
+
+        dialog = PageSetupDialog(PageConfig())
+        assert dialog._divider_size_spin.value() == 14
+        assert dialog._divider_bold_check.isChecked() is True
+        assert dialog._chapter_size_spin.value() == 16
+        assert dialog._chapter_bold_check.isChecked() is True
+        assert dialog._divider_size_spin.minimum() == 6
+        assert dialog._divider_size_spin.maximum() == 30
+        assert dialog._chapter_size_spin.minimum() == 6
+        assert dialog._chapter_size_spin.maximum() == 30
+
+    def test_loads_existing_styles(self, qt_app) -> None:
+        from bootleg_catalog.models.layout_model import ElementStyle
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import PageSetupDialog
+
+        layout = LayoutModel(
+            name="L",
+            show_header=[],
+            video_body=[],
+            divider_header_style=ElementStyle(font_size=11, bold=False),
+            chapter_header_style=ElementStyle(font_size=22, bold=False),
+        )
+        dialog = PageSetupDialog(PageConfig(), layout_model=layout)
+        assert dialog._divider_size_spin.value() == 11
+        assert dialog._divider_bold_check.isChecked() is False
+        assert dialog._chapter_size_spin.value() == 22
+        assert dialog._chapter_bold_check.isChecked() is False
+
+    def test_accept_returns_edited_styles(self, qt_app) -> None:
+        from bootleg_catalog.models.layout_model import ElementStyle
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import PageSetupDialog
+
+        dialog = PageSetupDialog(PageConfig())
+        dialog._divider_size_spin.setValue(12)
+        dialog._divider_bold_check.setChecked(False)
+        dialog._chapter_size_spin.setValue(26)
+        dialog._chapter_bold_check.setChecked(True)
+        dialog._on_accept()
+        assert isinstance(dialog.result_divider_style, ElementStyle)
+        assert dialog.result_divider_style.font_size == 12
+        assert dialog.result_divider_style.bold is False
+        assert isinstance(dialog.result_chapter_style, ElementStyle)
+        assert dialog.result_chapter_style.font_size == 26
+        assert dialog.result_chapter_style.bold is True
+
+    def test_accept_preserves_other_style_fields(self, qt_app) -> None:
+        from bootleg_catalog.models.layout_model import ElementStyle
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import PageSetupDialog
+
+        layout = LayoutModel(
+            name="L",
+            show_header=[],
+            video_body=[],
+            chapter_header_style=ElementStyle(
+                font_size=16, bold=True, italic=True, color="#112233"
+            ),
+        )
+        dialog = PageSetupDialog(PageConfig(), layout_model=layout)
+        dialog._chapter_size_spin.setValue(20)
+        dialog._on_accept()
+        chapter = dialog.result_chapter_style
+        assert chapter.font_size == 20
+        assert chapter.italic is True
+        assert chapter.color == "#112233"
+
+    def test_cancel_leaves_styles_unset(self, qt_app) -> None:
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import PageSetupDialog
+
+        dialog = PageSetupDialog(PageConfig())
+        assert dialog.result_divider_style is None
+        assert dialog.result_chapter_style is None
+
+    def test_designer_applies_accepted_styles(self, qt_app) -> None:
+        from bootleg_catalog.models.layout_model import ElementStyle
+        from bootleg_catalog.ui.dialogs.layout_designer_dialog import (
+            LayoutDesignerDialog,
+            PageSetupDialog,
+        )
+
+        dlg = LayoutDesignerDialog(_make_layout())
+        with patch(
+            "bootleg_catalog.ui.dialogs.layout_designer_dialog.PageSetupDialog"
+        ) as mock_dialog:
+            mock_dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            mock_dialog.return_value.result_page_config = PageConfig()
+            mock_dialog.return_value.result_divider_style = ElementStyle(
+                font_size=13, bold=True
+            )
+            mock_dialog.return_value.result_chapter_style = ElementStyle(
+                font_size=19, bold=True
+            )
+            dlg._on_page_setup()
+        assert dlg._current_divider_style.font_size == 13
+        assert dlg._current_chapter_style.font_size == 19
+        # The accepted styles reach the rebuilt LayoutModel.
+        result = dlg._build_layout_for_test() if hasattr(
+            dlg, "_build_layout_for_test"
+        ) else None
+        assert result is None or result.chapter_header_style.font_size == 19

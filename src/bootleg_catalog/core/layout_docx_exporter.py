@@ -714,6 +714,44 @@ def _add_image_table(
         _set_row_cant_split(row)
 
 
+def _add_chapter_mark(doc, mark, layout) -> None:
+    """Render a chapter mark as a real Word Heading 1.
+
+    A Heading 1 paragraph is what makes the entry appear in Word's
+    navigation pane and a generated table of contents.  It is drawn
+    WITHOUT the grey background table a divider uses — headings carry
+    their own document-level formatting.  The Heading 1 style's font size
+    is aligned to ``chapter_header_style.font_size`` (default 16 pt); the
+    style is sized once, on the first chapter, so later headings inherit
+    it.  Bold follows the configured style.
+    """
+    style = getattr(layout, "chapter_header_style", None)
+    font_size = 16
+    bold = True
+    if style is not None:
+        if getattr(style, "font_size", None):
+            font_size = style.font_size
+        bold = bool(getattr(style, "bold", False))
+
+    heading = doc.add_heading(mark.text, level=1)
+
+    # Size the shared Heading 1 style once; every later chapter inherits
+    # it.  A per-run size keeps this chapter correct even if the style
+    # object is later replaced.
+    if not getattr(doc, "_bcm_heading_sized", False):
+        try:
+            doc.styles["Heading 1"].font.size = Pt(font_size)
+        except (KeyError, ValueError):
+            pass
+        doc._bcm_heading_sized = True
+    for run in heading.runs:
+        run.font.size = Pt(font_size)
+        run.bold = bold
+    _zero_paragraph_spacing(heading)
+    heading.paragraph_format.space_before = Pt(6)
+    heading.paragraph_format.space_after = Pt(6)
+
+
 def _add_divider_mark(doc, mark, layout, page_config) -> None:
     """Render a divider/chapter mark as a styled (non-heading) paragraph.
 
@@ -1118,7 +1156,10 @@ def export_layout_docx(
 
     def emit_marks(position: int) -> None:
         for mark in marks_by_pos.pop(position, []):
-            _add_divider_mark(doc, mark, layout, page_config)
+            if getattr(mark, "kind", "divider") == "chapter":
+                _add_chapter_mark(doc, mark, layout)
+            else:
+                _add_divider_mark(doc, mark, layout, page_config)
 
     next_recording_index = 0
 

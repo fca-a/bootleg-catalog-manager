@@ -2414,9 +2414,12 @@ class TestQtPagination:
 
     def test_break_placeholder_is_sub_pixel_tall(self) -> None:
         """The break sentinel must not push a page-filling wrapper over."""
+        from PySide6.QtGui import QTextBlockFormat
+
         from bootleg_catalog.core.layout_pdf_exporter import (
             _BREAK_PLACEHOLDER,
             _PAGE_BREAK_MARKER,
+            _apply_native_formatting,
         )
 
         doc = QTextDocument()
@@ -2432,11 +2435,35 @@ class TestQtPagination:
             block = block.next()
         assert block.isValid(), "placeholder block not found"
 
-        height = doc.documentLayout().blockBoundingRect(block).height()
-        assert height < 0.5, (
+        layout = doc.documentLayout()
+        height = layout.blockBoundingRect(block).height()
+        # The parsed HTML alone keeps the line box tiny on every
+        # platform (Qt may still round a sub-pixel line up to 1 px).
+        assert height < 1.0, (
             f"break placeholder is {height:.3f} px tall; it must stay "
-            "below 0.5 px so it cannot push a near-page-height wrapper "
+            "below 1 px so it cannot push a near-page-height wrapper "
             "onto the next page"
+        )
+
+        # The native pass pins the sentinel (fixed 1 px line height plus
+        # a 1 pt run), so the shipped pipeline is deterministic: the
+        # minimum line height Qt derives from a block font is platform
+        # dependent, and macOS rounds it up to a full text line.
+        _apply_native_formatting(doc)
+        sentinel = doc.begin()
+        assert _PAGE_BREAK_MARKER not in sentinel.text()
+        sentinel_format = sentinel.blockFormat()
+        assert sentinel_format.lineHeight() == pytest.approx(1.0)
+        assert (
+            sentinel_format.lineHeightType()
+            == QTextBlockFormat.LineHeightTypes.FixedHeight.value
+        )
+        pinned = doc.documentLayout().blockBoundingRect(sentinel).height()
+        # A 1 pt run is ~1.3 px, so Qt rounds the line box up to 2 px at
+        # its coarsest; what matters is that it never becomes a full
+        # text line (which is what macOS did without the pin).
+        assert pinned <= 2.0, (
+            f"the native page-break sentinel is {pinned:.3f} px tall"
         )
 
     def test_block_background_padding_keeps_recording_whole(
@@ -2501,48 +2528,72 @@ class TestQtPagination:
                 block = following
             return found
 
-        image = _make_small_png(tmp_path / "edge_shot.png", size=(400, 300))
         resolver = FieldResolver()
         shot_rec = _make_resolved_recording(
             source_path="C:/media/edge.mkv",
-            screenshot_paths=[str(image)],
+            screenshot_paths=[],
         )
         shot_line = parse_layout_lines("[Screenshot:1]")[0]
-        shot_rec.lines = [
-            resolver.resolve_line(shot_line, shot_rec.recording)[0],
-        ] + [
-            ResolvedLine(elements=[ResolvedElement(text=f"Tail {i:03d}")])
-            for i in range(30)
-        ]
         page_config = PageConfig(
             text_background_color="#F3F4F6",
             margin_top_mm=11.58,
             margin_bottom_mm=11.58,
         )
-        doc = _make_document(
-            recordings=[_make_long_recording(56), shot_rec],
-            page_config=page_config,
-        )
-        html = build_document_html(doc)
         page_h = float(usable_height_px(page_config))
 
-        # The bug symptom, before the pass: the screenshot row and the
-        # tail text of the SAME recording sit on different pages (the
-        # tail's last line runs onto page 2 while the image stays on 1).
-        unfixed = _make_text_document(html, page_config, page_h)
-        unfixed_layout = unfixed.documentLayout()
-        unfixed_target = wrapper_frames(unfixed)[1]
-        tail = tail_block(unfixed)
-        assert tail is not None
-        tail_page = int(
-            unfixed_layout.blockBoundingRect(tail).bottom() // page_h
-        )
-        image_pages = {
-            int(unfixed_layout.frameBoundingRect(child).top() // page_h)
-            for child in unfixed_target.childFrames()
-            if table_has_image(unfixed, child)
-        }
-        assert image_pages and tail_page not in image_pages, (
+        def build_html(image_path: Path) -> tuple[str, bool]:
+            """Lay the fixture out; report whether it straddles a page.
+
+            The bug symptom, before the pass: the screenshot row and the
+            tail text of the SAME recording sit on different pages (the
+            tail's last line runs onto page 2 while the image stays on
+            1).
+            """
+            # Screenshots live on the underlying Recording model, which
+            # is what the resolver reads them from.
+            shot_rec.recording.screenshot_paths = [str(image_path)]
+            shot_rec.lines = [
+                resolver.resolve_line(shot_line, shot_rec.recording)[0],
+            ] + [
+                ResolvedLine(elements=[ResolvedElement(text=f"Tail {i:03d}")])
+                for i in range(30)
+            ]
+            document = _make_document(
+                recordings=[_make_long_recording(56), shot_rec],
+                page_config=page_config,
+            )
+            candidate = build_document_html(document)
+            unfixed = _make_text_document(candidate, page_config, page_h)
+            unfixed_layout = unfixed.documentLayout()
+            unfixed_target = wrapper_frames(unfixed)[1]
+            tail = tail_block(unfixed)
+            if tail is None:
+                return candidate, False
+            tail_page = int(
+                unfixed_layout.blockBoundingRect(tail).bottom() // page_h
+            )
+            image_pages = {
+                int(unfixed_layout.frameBoundingRect(child).top() // page_h)
+                for child in unfixed_target.childFrames()
+                if table_has_image(unfixed, child)
+            }
+            return candidate, bool(image_pages) and tail_page not in image_pages
+
+        # Page arithmetic depends on the platform's font metrics, so the
+        # straddle is searched for rather than assumed: the screenshot
+        # row's height is nudged until the recording is cut by the page
+        # edge — the exact case the pass has to repair.
+        html = ""
+        for height_px in (300, 320, 280, 340, 260, 360, 240, 380, 220, 400):
+            image = _make_small_png(
+                tmp_path / f"edge_shot_{height_px}.png",
+                size=(400, height_px),
+            )
+            candidate, straddled = build_html(image)
+            if straddled:
+                html = candidate
+                break
+        assert html, (
             "fixture drift: the recording must straddle the page edge"
         )
 

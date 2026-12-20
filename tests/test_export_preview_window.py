@@ -5256,6 +5256,102 @@ class TestSmallScreenFit:
         finally:
             dialog.close()
 
+    def test_clamp_to_screen_sizes_a_bare_dialog_readably(self, qt_app) -> None:
+        """A dialog that was never shown still opens legible and centred.
+
+        Before the fix ``clamp_to_screen`` resized from the pre-show
+        ``width()``/``height()``, which are unpolished values, so forms
+        opened as a tiny box with clipped content.
+        """
+        from unittest.mock import MagicMock, patch
+
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QDialog, QLabel, QVBoxLayout
+
+        from bootleg_catalog.ui.screen_fit import clamp_to_screen
+
+        def _screen(width: int, height: int):
+            screen = MagicMock()
+            screen.availableGeometry.return_value = QRect(0, 0, width, height)
+            return screen
+
+        def _form() -> QDialog:
+            dialog = QDialog()
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(QLabel("A form field label"))
+            return dialog
+
+        small = _form()
+        try:
+            with patch(
+                "bootleg_catalog.ui.screen_fit.QGuiApplication.primaryScreen",
+                return_value=_screen(1366, 768),
+            ):
+                clamp_to_screen(small)
+            # Readable floor (520x420) inside the 90% / 85% caps.
+            assert 520 <= small.width() <= 1229
+            assert 420 <= small.height() <= 618
+            # Centred in the available area (1366x768).
+            assert abs(small.geometry().center().x() - 683) <= 1
+            assert abs(small.geometry().center().y() - 384) <= 1
+        finally:
+            small.close()
+
+        large = _form()
+        try:
+            with patch(
+                "bootleg_catalog.ui.screen_fit.QGuiApplication.primaryScreen",
+                return_value=_screen(1920, 1040),
+            ):
+                clamp_to_screen(large)
+            assert 420 <= large.height() <= 884
+        finally:
+            large.close()
+
+    def test_settings_dialog_opens_readable_and_scrolls_vertically(
+        self, qt_app,
+    ) -> None:
+        """Settings is taller than most screens: readable, vertical scroll."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QScrollArea
+
+        from bootleg_catalog.core.settings_service import AppSettings
+        from bootleg_catalog.ui.dialogs.settings_dialog import SettingsDialog
+
+        dialog = SettingsDialog(AppSettings())
+        try:
+            assert dialog.height() >= 420, "the tall form opens clipped"
+            scroll = dialog.findChild(QScrollArea, "settingsScroll")
+            assert scroll is not None
+            assert scroll.widgetResizable() is True
+            assert scroll.widget() is not None
+            assert (
+                scroll.horizontalScrollBarPolicy()
+                == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
+        finally:
+            dialog.close()
+
+    def test_settings_action_stays_in_the_file_menu(self, qt_app) -> None:
+        """File > Settings must not move to the application menu (macOS)."""
+        from PySide6.QtGui import QAction
+
+        win = ExportPreviewWindow(_make_service())
+        try:
+            file_menu = win.menuBar().actions()[0].menu()
+            assert file_menu is not None
+            named = {
+                action.objectName(): action
+                for action in file_menu.actions()
+                if action.objectName()
+            }
+            settings = named.get("settingsAction")
+            assert settings is not None, "Settings is missing from the File menu"
+            assert settings.text().startswith("Settings")
+            assert settings.menuRole() == QAction.MenuRole.NoRole
+        finally:
+            win.close()
+
 
 class TestMultiPartRipFlow:
     """P2b: N rip folders become ONE recording with parts=(folder, ...)."""

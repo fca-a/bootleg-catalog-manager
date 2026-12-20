@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import sys
-
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
@@ -19,13 +17,12 @@ class BootlegCatalogApplication(QApplication):
         hints = self.styleHints()
         if hints is not None:
             hints.setColorScheme(Qt.ColorScheme.Light)
-        font = QFont()
-        if sys.platform == "win32":
-            font.setFamily("Segoe UI")
-        elif sys.platform == "darwin":
-            font.setFamily("Helvetica Neue")
-        else:
-            font.setFamily("Noto Sans")
+        # Keep the platform's own UI font family.  Hard-coding one
+        # ("Segoe UI" / "Helvetica Neue" / "Noto Sans") makes Qt resolve
+        # an alias on every host where that face is missing and log the
+        # unresolved-family ("Sans Serif") warning on macOS.  Only the
+        # point size is normalised so layouts are stable everywhere.
+        font = QFont(self.font())
         font.setPointSize(9)
         self.setFont(font)
         self.setPalette(_light_palette())

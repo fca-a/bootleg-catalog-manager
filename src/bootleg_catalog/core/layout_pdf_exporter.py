@@ -1030,6 +1030,22 @@ def build_document_html(
 # Document construction (shared by render and measurement)
 # ---------------------------------------------------------------------------
 
+def _break_sentinel_format():
+    """Char format for the zero-width page-break sentinel (1pt text).
+
+    The sentinel block must collapse to (almost) nothing, otherwise it
+    can push a wrapper that fits onto the next page.  Qt derives a
+    block's minimum line height from its run fonts, and macOS rounds
+    that up aggressively, so the run is pinned to 1pt as well as the
+    block's fixed line height.
+    """
+    from PySide6.QtGui import QTextCharFormat
+
+    fmt = QTextCharFormat()
+    fmt.setFontPointSize(1)
+    return fmt
+
+
 def _apply_native_formatting(doc, *, keep_markers: bool = False) -> None:
     """Turn marker sentinels into native ``QTextBlockFormat`` state.
 
@@ -1109,9 +1125,21 @@ def _apply_native_formatting(doc, *, keep_markers: bool = False) -> None:
         fmt.setPageBreakPolicy(
             QTextBlockFormat.PageBreakFlag.PageBreak_AlwaysBefore
         )
+        # Pin the sentinel's line height.  The placeholder paragraph is
+        # supposed to be invisible (font-size 0.1pt), but the minimum
+        # line height Qt derives from the block's own font is platform
+        # dependent: macOS rounds it up to a full text line, which is
+        # enough to push a near-page-height wrapper onto the next page
+        # and split recordings that would otherwise fit.  Fixed height
+        # and a 1pt run make the sentinel sub-pixel everywhere.
+        fmt.setLineHeight(
+            1, QTextBlockFormat.LineHeightTypes.FixedHeight.value,
+        )
         cursor.setBlockFormat(fmt)
         cursor.removeSelectedText()
-        cursor.insertText("\u200b")  # zero-width space keeps the block alive
+        # Zero-width space keeps the block alive; the 1pt run keeps its
+        # line box sub-pixel on every platform.
+        cursor.insertText("\u200b", _break_sentinel_format())
         if os.environ.get("BOOTLEG_PDF_DEBUG") == "1":
             print(f"[pdf] PAGE_BREAK applied on block: {block.text()[:30]!r}", flush=True)
             

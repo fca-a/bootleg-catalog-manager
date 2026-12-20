@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from bootleg_catalog.core.settings_service import AppSettings, save_settings
+from bootleg_catalog.ui.screen_fit import clamp_to_screen
 from bootleg_catalog.utils.ffmpeg import (
     FFmpegError,
     FFprobeError,
@@ -100,6 +101,8 @@ class FFmpegSetupDialog(QDialog):
         self._ok_btn.clicked.connect(self.accept)
         footer.addWidget(self._ok_btn)
         layout.addLayout(footer)
+
+        clamp_to_screen(self)
 
     # -- Public state (used by tests and the startup check) ----------------
 

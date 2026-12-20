@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QHeaderView,
     QMainWindow,
+    QMenu,
     QPushButton,
     QTableWidget,
     QWidget,
@@ -252,7 +253,12 @@ def dark_window(qt_app: QApplication):
     table.setHorizontalHeaderLabels(["A", "B"])
     button = QPushButton("Export", central)
     win.setCentralWidget(central)
-    win.menuBar().addMenu("File")
+    # Keep a Python reference to the QMenu: ``addMenu``'s return value is
+    # otherwise dropped, and on macOS the wrapper returned later by
+    # ``actions()[0].menu()`` can be gone by the time the palette is
+    # queried.
+    menu = win.menuBar().addMenu("File")
+    win._test_file_menu = menu
     win.show()
     yield win, central, table, table.horizontalHeader(), button
     win.close()
@@ -295,6 +301,9 @@ class TestWidgetLevelDarkTheme:
         # Menu bar menus use the dark panel colour (QSS and palette agree
         # after the stylesheet is polished).
         menu = win.menuBar().actions()[0].menu()
+        if menu is None:  # only on a native (macOS) menu bar
+            menu = win._test_file_menu
+        assert isinstance(menu, QMenu)
         assert menu.palette().color(QPalette.ColorRole.Window) == panel
         assert menu.palette().color(QPalette.ColorRole.WindowText) == text
 
@@ -306,3 +315,56 @@ class TestWidgetLevelDarkTheme:
             "QPushButton {",
         ):
             assert selector in DARK_STYLESHEET
+
+
+# ---------------------------------------------------------------------------
+# Font families come from the platform, never from a hard-coded name
+# ---------------------------------------------------------------------------
+
+
+class TestPlatformFont:
+    """A hard-coded family that the host lacks triggers a Qt alias.
+
+    Requesting "Segoe UI" on macOS (or "Helvetica Neue" on Linux) makes
+    Qt resolve an alias and log the unresolved-family ("Sans Serif")
+    warning at startup.  The application font must therefore stay the
+    platform default, the global stylesheets must not pin a family, and
+    the preview must inherit that family while taking only the size from
+    the layout style.
+    """
+
+    def test_global_stylesheets_do_not_pin_a_font_family(self) -> None:
+        for name, sheet in (
+            ("white", WHITE_STYLESHEET),
+            ("modern", MODERN_STYLESHEET),
+            ("dark", DARK_STYLESHEET),
+        ):
+            assert "font-family" not in sheet, f"{name} pins a font family"
+
+    def test_application_does_not_hardcode_a_family(self) -> None:
+        from pathlib import Path
+
+        from bootleg_catalog.app import application as app_module
+
+        source = Path(app_module.__file__).read_text(encoding="utf-8")
+        # Comments may mention the families they explain; code may not.
+        code = "\n".join(
+            line for line in source.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        assert "setFamily(" not in code
+        for family in ("Segoe UI", "Helvetica Neue", "Noto Sans"):
+            assert family not in code, f"{family} is hard-coded"
+
+    def test_preview_font_inherits_app_family_at_configured_size(
+        self, qt_app: QApplication,
+    ) -> None:
+        from bootleg_catalog.models.layout_model import ElementStyle
+        from bootleg_catalog.ui.widgets.export_preview_widget import (
+            _make_qfont,
+        )
+
+        # 100% zoom: the preview renders exactly the configured size.
+        font = _make_qfont(ElementStyle(font_size=17), scale=1.0)
+        assert font.pointSizeF() == pytest.approx(17.0)
+        assert font.family() == qt_app.font().family()

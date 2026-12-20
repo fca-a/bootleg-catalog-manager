@@ -449,9 +449,14 @@ class ExportPreviewWindow(QMainWindow):
             ),
         )
         file_menu.addSeparator()
-        file_menu.addAction(
-            self._action(self.tr("Settings\u2026"), self._on_settings),
-        )
+        settings_action = self._action(self.tr("Settings\u2026"), self._on_settings)
+        settings_action.setObjectName("settingsAction")
+        # Keep Settings in the File menu on macOS.  With the default
+        # heuristic role Qt relocates any "Settings…"/"Preferences"
+        # action into the application menu, where it disappeared from
+        # File; NoRole pins it to the menu we built.
+        settings_action.setMenuRole(QAction.MenuRole.NoRole)
+        file_menu.addAction(settings_action)
         file_menu.addAction(
             self._action(self.tr("Exit"), self.close, QKeySequence.StandardKey.Quit),
         )
